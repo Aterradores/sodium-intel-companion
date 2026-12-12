@@ -1,3 +1,5 @@
+<a href="assets/naturecore.png"><img src="assets/naturecore-icon.png" alt="NatureCore, the Sodium Intel Companion logo" width="128" height="128" align="right"></a>
+
 # Sodium Intel Companion
 
 **LightCPU 1 • 0.5.1-alpha.1 • Minecraft Java Edition 26.3 • Fabric • Client only**
