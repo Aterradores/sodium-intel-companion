@@ -1,41 +1,74 @@
 # Sodium Intel Companion
 
-**LightCPU 1 · Alpha 0.5.1-alpha.1** · Minecraft Java 26.3 · Fabric · MIT
+**LightCPU 1 • 0.5.1-alpha.1 • Minecraft Java Edition 26.3 • Fabric • Client only**
 
-Mod de cliente para mejorar el uso de CPU y memoria al renderizar Minecraft con Sodium, especialmente en equipos Intel con Vulkan en Windows. Integra optimizaciones opcionales para Iris y conserva el trabajo de LightWind sobre iluminación, sombras y movimiento de hojas.
+Sodium Intel Companion is an experimental rendering mod for players who use Sodium on Intel graphics. It targets CPU work, short-lived Java objects and Vulkan terrain transfers on Windows. If you use Iris, it also changes how the client prepares shader passes. A separate set of lighting and foliage changes applies to specific MakeUp Ultra Fast shaders.
 
-[Descargar la Alpha](https://github.com/Aterradores/sodium-intel-companion/releases/tag/v0.5.1-alpha.1) · [Informar de un problema](https://github.com/Aterradores/sodium-intel-companion/issues) · [Resultados de pruebas](BENCHMARKS.md)
+[Download the Alpha](https://github.com/Aterradores/sodium-intel-companion/releases/tag/v0.5.1-alpha.1) · [Read the test report](BENCHMARKS.md) · [Report a problem](https://github.com/Aterradores/sodium-intel-companion/issues)
 
-## Instalación
+**Should you try it?** If you can test in a separate profile and report frame times, yes. On one UHD 620, the fixed scene used less CPU time per frame on average but had more frames over 50 ms. Flight results were more encouraging. Both comparisons used our previous LightWind 1 build as the baseline. We haven't established a speedup over stock Sodium or measured power savings.
 
-1. Prepara un perfil de prueba de Minecraft Java 26.3 con Java 25, Fabric Loader 0.20.1 y Fabric API 0.168.0 para 26.3.
-2. Instala [Sodium](https://modrinth.com/mod/sodium) 0.9.4 para 26.3. El manifiesto admite también 0.9.3, pero la optimización de visibilidad requiere 0.9.4.
-3. Para usar shaders, añade [Iris](https://modrinth.com/mod/iris) 1.12.3 para 26.3. Las optimizaciones específicas de LightWind se probaron con [MakeUp Ultra Fast](https://modrinth.com/shader/makeup-ultra-fast-shaders) 9.6b en calidad media.
-4. Coloca únicamente el JAR principal de esta Alpha en la carpeta `mods` del perfil. Retira cualquier copia anterior de Sodium Intel Companion. Conserva una copia de seguridad antes de probar versiones preliminares.
-5. Selecciona Vulkan y reinicia el juego. Consulta `/sodiumintel status` para revisar el estado del mod.
+## Installation
 
-## Qué incluye
+1. Back up your world and create a separate Minecraft **26.3** profile. Use Java 25 and [Fabric Loader](https://fabricmc.net/use/installer/) 0.20.1 or later.
+2. Install [Fabric API](https://modrinth.com/mod/fabric-api) and [Sodium](https://modrinth.com/mod/sodium). We tested Fabric API 0.168.0+26.3 and Sodium 0.9.4+mc26.3. The manifest also accepts Sodium 0.9.3+mc26.3, which skips the compact visibility path.
+3. For shaders, add [Iris](https://modrinth.com/mod/iris) 1.12.3+mc26.3. To match our tests, put [MakeUp Ultra Fast](https://modrinth.com/shader/makeup-ultra-fast-shaders) 9.6b in `shaderpacks` and select the Medium preset.
+4. Remove older copies of this mod. Put **sodium-intel-companion-0.5.1-alpha.1.jar** in the profile's `mods` folder. Leave the sources JAR and GitHub source archives out.
+5. Select Vulkan, restart the game, join a world and run `/sodiumintel status`. Check the GPU, renderer, driver, memory mapping and transfer settings. This command does not confirm that an individual shader matched.
 
-- Índices de chunks y consultas de partículas ambientales con menos trabajo repetido.
-- Visibilidad compacta para el recolector de respaldo de Sodium, con retorno al árbol original si se requiere una operación especial.
-- Menos asignaciones al preparar vistas de color, mapas de texeles y etiquetas de Iris. Los destinos de textura se resuelven en cada llamada.
-- Búsqueda directa de calificadores GLSL durante la carga. LightWind reconoce por huella los programas compatibles.
-- Gestión de transferencias, caché de canalizaciones y liberación diferida de recursos Vulkan.
+To roll back, close Minecraft and remove the Companion JAR. Keep the rest of the profile unchanged for a fair comparison.
 
-## Estado y próximos pasos
+## What's new in LightCPU 1
 
-Es una **Alpha experimental**. El desarrollo continuará. La prioridad es investigar los tirones que persisten durante la carga de chunks, separar el tiempo de espera de Vulkan de las pausas de Java y medir el consumo de CPU en más equipos Intel. También se buscarán mejoras de compatibilidad con futuras versiones de Sodium e Iris. No hay fechas comprometidas.
+| Area | What the code does | Where it falls back or preserves behavior |
+|---|---|---|
+| Client chunk lookup | Precomputes a reciprocal for the circular chunk store to avoid two remainder operations per lookup. | Distance checks, coordinate checks and atomic reads stay in place. Unsupported or changed diameters use the original calculation. |
+| Ambient particles | Specializes the common single positional layer and samples at the block center. | Biome modifiers and validation still run. Custom, time-dependent and multilayer queries use the standard path. No biome results are cached. |
+| Sodium visibility | Packs each horizontal column into 64 bits in independent fallback visibility snapshots. | Requires Sodium 0.9.4's exact collector, dual-tree support and a build distance of 0–288 blocks. Ordered traversal, patches, unusual inserts, overflow or late writes rebuild the original tree. Terrain draw ordering stays with Sodium. |
+| GLSL loading | Scans qualifier lists directly during shader loading with Iris 1.12.3 and glsl-transformer 3.0.0-pre3. | Preserves first-match order and node identity. The scan retains no syntax trees. |
+| Color attachments | Builds an immutable list after Iris checks that the framebuffer is open. | Resolves each target on every call, including duplicates. Order, nulls and errors are preserved. |
+| Samplers, phase names and texel views | Keeps sampler views tied to the live map, reuses names within a pipeline and starts each pass with a small, growable texel map. | The optimization does not carry GPU handles from one pass to the next. |
 
-La referencia de pruebas es una Intel UHD 620 en Windows. Los resultados dependen de la escena, el controlador y la JVM. El mod mantiene el recolector elegido por el usuario.
+These changes target CPU work and allocation. A shorter Java call path alone doesn't tell us how many GPU draw calls ran or how long a frame took.
 
-Para contribuir, indica GPU, controlador, versión de Windows, Java, opciones de memoria, versiones de los mods, shader y pasos para reproducir el problema. Retira datos personales y credenciales de cualquier registro que compartas.
+## What carries over from LightWind 1
 
-## Compilar
+### Iris, lighting and leaf motion
 
-Usa JDK 25 y el Gradle Wrapper incluido. En Windows ejecuta `.\gradlew.bat test jar sourcesJar`. En Linux o macOS usa `./gradlew test jar sourcesJar`. Los archivos se generan en `build/libs`.
+The [shader policy](src/main/java/dev/sodiumintel/MakeUpShaderPolicy.java) and [LightWind transforms](src/main/java/dev/sodiumintel/MakeUpLightWind.java) check shader source fingerprints. A different pack, preset or Iris build can change the generated source and leave these optimizations inactive. The mod doesn't edit your shader pack on disk.
 
-Algunas pruebas de regresión requieren muestras locales de MakeUp. Se omiten si faltan. Para habilitarlas, indica `-Pao_test_resources=<directorio>` con los archivos `makeup/ao-9.6b.glsl` y `makeup/ao-9.6b-iris-1.12.3.glsl`, y `-Plightwind_fixtures=<directorio>` con los GLSL generados por Iris para la versión probada. No subas esos archivos al repositorio.
+- **Foliage.** Recognized leaf vertices take a direct wind-weight path. Other plants keep their UV checks and grass exceptions. The transform preserves Iris's matrix multiplication and reverse-Z projection.
+- **Local light.** The terrain path avoids redundant handheld light work outside the light radius and keeps the final clamp.
+- **Shadows.** Matching programs disable shadow mipmaps, so the transform can explicitly sample level zero. It keeps the four shadow taps and comparison samplers where needed. Gloss can still contribute when direct light is zero, so both terms matter before skipping work.
+- **Cutout terrain.** Fog sampling moves ahead of fragment discard to keep neighboring fragments available for implicit derivatives. This is particularly relevant around leaf edges.
 
-## Licencia y créditos
+The visual comparison checks whether LightCPU preserved LightWind's output. It cannot establish whether LightWind reproduced an unmodified shader pack exactly.
 
-Código del proyecto bajo [MIT](LICENSE). Autor del mod, Emilio. Proyecto independiente, sin afiliación oficial con Intel, Mojang, Microsoft, Sodium, Iris o Fabric. Minecraft, los mods externos y el paquete de shaders de Javier Garduño se obtienen por separado y conservan sus propias licencias. El Gradle Wrapper se distribuye bajo [Apache 2.0](https://github.com/gradle/gradle/blob/master/LICENSE).
+### Terrain and Vulkan
+
+The Intel options in Sodium persist in `config/sodium-intel.properties`. Some general client optimizations run independently of these switches.
+
+| Option | Default | Behavior |
+|---|---|---|
+| Optimize Vulkan terrain (`stagingAwareScheduling`) | On | Reduces initial terrain scratch space per worker, checks for newly available upload space and reuses an idle staging buffer during renderer reloads. Large meshes can still grow their buffers. |
+| Reserve CPU time on integrated graphics (`integratedWorkerHeadroom`) | Off | Experimental cap on automatic terrain workers for Intel integrated graphics running Vulkan when Java sees more than eight logical processors. A manual Sodium thread count wins. |
+
+The [renderer hooks](src/main/java/dev/sodiumintel/mixin) also cover terrain face visibility, upload batching, transfer barriers, pipeline caching and deferred resource destruction. The asynchronous destruction queue uses soft budgets of 256 MiB on unified memory and 512 MiB on discrete graphics. An entire batch can cross the threshold. The counter tracks logical buffer sizes, so it cannot tell you how much physical GPU memory is resident. Uploads and reclamation can still stall.
+
+## Diagnose a problem
+
+Run `/sodiumintel capture start 60` while in a world. The duration accepts 5–120 seconds. Use `/sodiumintel capture stop` to finish early. The chat summary reports frame spikes and garbage collection activity and points to the saved capture.
+
+For a suspected LightCPU regression, restart with one JVM argument at a time. For example, `-Dsodiumintel.disableCompactForest=true` bypasses compact visibility. Other switches use the same prefix and suffix with `disableChunkIndex`, `disableAmbientPlan`, `disableQualifierScan`, `disableColorViews`, `disableSamplerViews`, `disablePhaseNames` or `disableCompactTexels`. Remove the argument after testing.
+
+Include the GPU, driver, OS, Java build, heap settings, collector, mod versions, shader preset, resolution, render distance and reproduction steps in your report. Redact usernames, private paths, server addresses and tokens. For visual bugs, include matched screenshots and the time of day.
+
+## Build and contribute
+
+Use JDK 25 and the included Gradle wrapper. Run `.\gradlew.bat test jar sourcesJar` on Windows or `sh gradlew test jar sourcesJar` on Linux or macOS. Look in `build/libs` for the artifacts. See the [test report](BENCHMARKS.md) for optional fixtures and skipped tests.
+
+Development will continue. Priorities include tracing chunk-loading spikes, separating Vulkan waits from JVM pauses, testing more Intel GPUs and drivers, and checking future Sodium and Iris releases. There is no release schedule yet.
+
+## License and credits
+
+Emilio maintains this independent project under the [MIT License](LICENSE). It is unaffiliated with Intel, Mojang, Microsoft, Fabric, Sodium and Iris. Minecraft, external mods and Javier Garduño's MakeUp Ultra Fast are distributed separately under their own terms. The Gradle wrapper is distributed under [Apache 2.0](https://github.com/gradle/gradle/blob/master/LICENSE).
