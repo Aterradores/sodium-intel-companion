@@ -1,0 +1,184 @@
+plugins {
+    id 'net.fabricmc.fabric-loom' version "${loom_version}"
+}
+
+group = 'dev.sodiumintel'
+version = mod_version
+
+repositories {
+    exclusiveContent {
+        forRepository {
+            maven {
+                name = 'Modrinth'
+                url = 'https://api.modrinth.com/maven'
+            }
+        }
+        filter { includeGroup 'maven.modrinth' }
+    }
+}
+
+// Compile against Iris's bundled parser without embedding a second copy in the companion.
+configurations {
+    irisParserSource { transitive = false }
+}
+def compilerParser = layout.buildDirectory.file("iris-compile/glsl-transformer-3.0.0-pre3.jar")
+def extractParser = tasks.register('extractIrisParser', Copy) {
+    from({ zipTree(configurations.irisParserSource.singleFile) }) {
+        include 'META-INF/jars/glsl-transformer-3.0.0-pre3.jar'
+        eachFile { it.path = it.name }
+        includeEmptyDirs = false
+    }
+    into layout.buildDirectory.dir("iris-compile")
+}
+
+dependencies {
+    irisParserSource "maven.modrinth:iris:${iris_artifact}"
+    compileOnly files(compilerParser).builtBy(extractParser)
+    minecraft "com.mojang:minecraft:${minecraft_version}"
+    implementation "net.fabricmc:fabric-loader:${loader_version}"
+    implementation "net.fabricmc.fabric-api:fabric-api:${fabric_api_version}"
+    implementation "maven.modrinth:sodium:${sodium_artifact}"
+
+    compileOnly "maven.modrinth:iris:${iris_artifact}"
+    if (providers.gradleProperty('with_iris').isPresent()) {
+        runtimeOnly "maven.modrinth:iris:${iris_artifact}"
+    }
+
+    testImplementation platform('org.junit:junit-bom:5.13.4')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+java {
+    toolchain { languageVersion = JavaLanguageVersion.of(25) }
+    withSourcesJar()
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 25
+    options.encoding = 'UTF-8'
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+    if (providers.gradleProperty('lightwind_fixtures').isPresent()) {
+        def samples = file(providers.gradleProperty('lightwind_fixtures').get())
+        inputs.dir(samples)
+        systemProperty 'lightwind.fixtures', samples.absolutePath
+    }
+}
+
+tasks.named('processResources') {
+    inputs.property 'version', project.version
+    filesMatching('fabric.mod.json') { expand(version: project.version) }
+}
+
+tasks.withType(AbstractArchiveTask).configureEach {
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+}
+
+tasks.named('jar') { from('LICENSE') }
+tasks.named('sourcesJar') { from('LICENSE') }
+
+def testBackend = providers.gradleProperty('test_backend').orElse('vulkan').get()
+if (testBackend != 'vulkan') {
+    throw new GradleException('This project targets Vulkan exclusively; test_backend must be vulkan')
+}
+def testShader = providers.gradleProperty('test_shader')
+def testWithoutAddon = providers.gradleProperty('test_without_addon').isPresent()
+def testFolder = "build/client-test/${testBackend}${testWithoutAddon ? '-control' : ''}"
+
+fabricApi {
+    configureTests {
+        createSourceSet = true
+        modId = 'sodium_intel_test'
+        enableGameTests = false
+        enableClientGameTests = true
+        clearRunDirectory = false
+    }
+}
+
+loom {
+    runs {
+        named('clientGameTest') {
+            runDir testFolder
+            vmArg '-XX:StackShadowPages=32'
+            if (providers.gradleProperty('audit_cpu').isPresent()) {
+                vmArg '-Dsodiumintel.auditCpu=true'
+            }
+            if (providers.gradleProperty('audit_uniforms').isPresent()) {
+                vmArg '-Dsodiumintel.auditUniforms=true'
+            }
+            vmArg "-Dsodiumintel.test.backend=${testBackend}"
+            vmArg "-Dsodiumintel.test.shader=${testShader.isPresent()}"
+            if (providers.gradleProperty('test_diagnostics').isPresent()) {
+                vmArg '-Dsodiumintel.diagnostics=true'
+            }
+            if (providers.gradleProperty('test_makeup_fps').isPresent()) {
+                vmArg '-Dsodiumintel.experimental.makeUpFps=true'
+            }
+            if (providers.gradleProperty('test_dump_shaders').isPresent()) {
+                vmArg '-Dsodiumintel.diagnostics.dumpMakeUpShaders=true'
+            }
+            if (testWithoutAddon) {
+                vmArg '-Dfabric.debug.disableModIds=sodium_intel'
+                vmArg '-Dsodiumintel.test.withoutAddon=true'
+            }
+        }
+    }
+}
+
+tasks.register('prepareClientGameTest') {
+    doLast {
+        def run = file(testFolder)
+        run.mkdirs()
+        new File(run, 'options.txt').setText("""version:5023
+preferredGraphicsBackend:"${testBackend}"
+fullscreen:false
+enableVsync:false
+graphicsPreset:"custom"
+maxAnisotropyBit:1
+textureFiltering:0
+maxFps:120
+renderDistance:8
+simulationDistance:5
+pauseOnLostFocus:false
+overrideWidth:960
+overrideHeight:540
+""", 'UTF-8')
+
+        def config = new File(run, 'config')
+        config.mkdirs()
+        new File(config, 'sodium-intel.properties').setText('stagingAwareScheduling=true\nintegratedWorkerHeadroom=false\n', 'UTF-8')
+        if (testShader.isPresent()) {
+            if (!providers.gradleProperty('with_iris').isPresent()) {
+                throw new GradleException('test_shader requires -Pwith_iris')
+            }
+            def shader = file(testShader.get())
+            if (!shader.isFile()) throw new GradleException("Shader pack does not exist: ${shader}")
+            copy {
+                from shader
+                into new File(run, 'shaderpacks')
+                rename { 'compatibility-test.zip' }
+            }
+            new File(config, 'iris.properties').setText('enableShaders=true\nshaderPack=compatibility-test.zip\n', 'UTF-8')
+        } else {
+            new File(config, 'iris.properties').setText('enableShaders=false\n', 'UTF-8')
+        }
+    }
+}
+
+tasks.named('runClientGameTest') { dependsOn 'prepareClientGameTest' }
+
+
+tasks.register('cpuKernels', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.sodiumintel.CpuKernels'
+    jvmArgs '-Xms512m', '-Xmx1024m'
+}
+
+if (providers.gradleProperty('ao_test_resources').isPresent()) {
+    sourceSets.test.resources.srcDir(file(providers.gradleProperty('ao_test_resources').get()))
+}

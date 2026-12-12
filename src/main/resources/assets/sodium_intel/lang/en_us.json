@@ -1,0 +1,16 @@
+{
+  "sodium_intel.options.page": "Intel",
+  "sodium_intel.options.pacing": "Optimize Vulkan terrain",
+  "sodium_intel.options.pacing.tooltip": "Reduces initial per-worker terrain memory, checks for newly available transfer space and reuses an idle terrain buffer when the Intel Vulkan renderer reloads. Larger meshes retain automatic buffer growth.",
+  "sodium_intel.options.worker_headroom": "Reserve CPU time on integrated graphics",
+  "sodium_intel.options.worker_headroom.tooltip": "Experimental. Limits automatic terrain workers on Intel integrated graphics with Vulkan when Java sees more than eight logical processors. A manual Sodium thread count takes precedence.",
+  "sodium_intel.status": "GPU: %s | API: %s | Driver: %s | Profile: %s | Persistent mapping: %s | Optimized transfers: %s | Automatic worker headroom: %s",
+  "sodium_intel.capture.started": "Capturing for up to %s seconds. Return to the world to sample frame times.",
+  "sodium_intel.capture.saved": "Saved %s frame samples to %s",
+  "sodium_intel.capture.summary": "Profile: %s (%s) | Spikes >33ms: %s, >50ms: %s, >100ms: %s | GC: %s pauses (%s ms)",
+  "sodium_intel.capture.active": "A capture is already running.",
+  "sodium_intel.capture.no_world": "Join a world to start a capture.",
+  "sodium_intel.capture.inactive": "There is no running capture.",
+  "sodium_intel.capture.empty": "No active world frames were recorded.",
+  "sodium_intel.capture.error": "The capture could not be saved. See latest.log for details."
+}

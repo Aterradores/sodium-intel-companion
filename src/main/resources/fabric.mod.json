@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "sodium_intel",
+  "version": "${version}",
+  "name": "Sodium Intel Companion",
+  "authors": ["Emilio"],
+  "license": "MIT", "contact": {"sources":"https://github.com/Aterradores/sodium-intel-companion", "issues":"https://github.com/Aterradores/sodium-intel-companion/issues"},
+  "description": "Intel Vulkan FPS and terrain memory optimizations, renderer fixes and frame capture for Sodium.",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["dev.sodiumintel.IntelCompanion"],
+    "sodium:config_api_user": ["dev.sodiumintel.IntelVideoOptions"]
+  },
+  "mixins": ["sodium-intel.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "fabric-api": "*",
+    "java": ">=25",
+    "minecraft": "=26.3",
+    "sodium": ["=0.9.3+mc26.3", "=0.9.4+mc26.3"]
+  }
+}

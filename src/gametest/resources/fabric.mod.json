@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "sodium_intel_test",
+  "version": "1.0.0",
+  "name": "Sodium Intel Client Tests",
+  "environment": "client",
+  "entrypoints": {
+    "fabric-client-gametest": ["dev.sodiumintel.test.IntelClientSmokeTest"]
+  }
+}

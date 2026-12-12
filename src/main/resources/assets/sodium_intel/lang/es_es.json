@@ -1,0 +1,16 @@
+{
+  "sodium_intel.options.page": "Intel",
+  "sodium_intel.options.pacing": "Optimizar terreno con Vulkan",
+  "sodium_intel.options.pacing.tooltip": "Reduce la reserva inicial de memoria de cada hilo de terreno, aprovecha el espacio que libera Vulkan y reutiliza el búfer libre al recargar el renderizador en una GPU Intel. Las mallas grandes conservan el crecimiento automático.",
+  "sodium_intel.options.worker_headroom": "Reservar CPU con gráficos integrados",
+  "sodium_intel.options.worker_headroom.tooltip": "Experimental. Limita los hilos automáticos de terreno con Vulkan en una integrada Intel si Java detecta más de ocho procesadores lógicos. La selección manual de Sodium tiene prioridad.",
+  "sodium_intel.status": "GPU: %s | API: %s | Controlador: %s | Perfil: %s | Mapeo persistente: %s | Transferencias optimizadas: %s | Reserva automática de CPU: %s",
+  "sodium_intel.capture.started": "Capturando durante un máximo de %s segundos. Regresa al mundo para medir los tiempos de cuadro.",
+  "sodium_intel.capture.saved": "Guardadas %s muestras de cuadro en %s",
+  "sodium_intel.capture.summary": "Perfil: %s (%s) | Picos >33ms: %s, >50ms: %s, >100ms: %s | GC: %s pausas (%s ms)",
+  "sodium_intel.capture.active": "Ya hay una captura en curso.",
+  "sodium_intel.capture.no_world": "Entra en un mundo para iniciar una captura.",
+  "sodium_intel.capture.inactive": "No hay una captura en curso.",
+  "sodium_intel.capture.empty": "No se registraron cuadros con el mundo en primer plano.",
+  "sodium_intel.capture.error": "No se pudo guardar la captura. Consulta latest.log para ver el motivo."
+}

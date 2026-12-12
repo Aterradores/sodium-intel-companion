@@ -1,0 +1,12 @@
+.gradle/
+build/
+run/
+*.log
+*.jfr
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+.idea/
+.vscode/
+*.iml
+.env*
+src/test/resources/makeup/
