@@ -6,7 +6,7 @@
 
 Sodium Intel Companion tunes terrain uploads, visible section tracking and frame timing for Intel Vulkan drivers. The new terrain allocation targets the UHD 620 on Linux with Mesa ANV. The mod also supports the existing Windows driver profile.
 
-[Releases](https://github.com/Aterradores/sodium-intel-companion/releases) · [Phase 6 measurements](PHASE-6.md) · [Guía en español](PERFILES.md) · [Report an issue](https://github.com/Aterradores/sodium-intel-companion/issues)
+[Download Alpha.25](https://github.com/Aterradores/sodium-intel-companion/releases/tag/v0.5.2-alpha.25) · [Phase 6 measurements](PHASE-6.md) · [Guía en español](PERFILES.md) · [Report an issue](https://github.com/Aterradores/sodium-intel-companion/issues)
 
 ## Install on the client
 
@@ -17,7 +17,7 @@ Sodium Intel Companion tunes terrain uploads, visible section tracking and frame
 
 ## Recommended companion
 
-**Java Runtime Companion 0.5.0** is optional. On a 26.3 client, add `java-runtime-companion-0.5.0+mc26.3.jar` alongside this mod to see JVM pauses and integrated server tick times in `/jrt report`. The bridge reads runtime pressure once per eligible ANV frame. It can postpone a periodic power-saving check for one frame. The original timing policy remains available when the provider is absent.
+**[Java Runtime Companion 0.5.0](https://github.com/Aterradores/java-runtime-companion)** is optional. On a 26.3 client, add [`java-runtime-companion-0.5.0+mc26.3.jar`](https://github.com/Aterradores/java-runtime-companion/releases/tag/v0.5.0) alongside this mod to see JVM pauses and integrated server tick times in `/jrt report`. The bridge reads runtime pressure once per eligible ANV frame. It can postpone a periodic power-saving check for one frame. The original timing policy remains available when the provider is absent.
 
 Java Runtime Companion also works independently on a Fabric server. Keep Sodium Intel Companion on the client. Neither project requires the other at runtime.
 
