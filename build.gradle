@@ -31,7 +31,12 @@ def extractParser = tasks.register('extractIrisParser', Copy) {
     into layout.buildDirectory.dir("iris-compile")
 }
 
+// The SPI is supplied at runtime exclusively by java_runtime_companion.
+def runtimeApi = files('libs/java-runtime-companion-0.5.0+mc26.3-api.jar')
 dependencies {
+    compileOnly runtimeApi
+    testImplementation runtimeApi
+    testImplementation("maven.modrinth:iris:${iris_artifact}") { transitive = false }
     irisParserSource "maven.modrinth:iris:${iris_artifact}"
     compileOnly files(compilerParser).builtBy(extractParser)
     minecraft "com.mojang:minecraft:${minecraft_version}"
@@ -39,6 +44,12 @@ dependencies {
     implementation "net.fabricmc.fabric-api:fabric-api:${fabric_api_version}"
     implementation "maven.modrinth:sodium:${sodium_artifact}"
 
+    // Never package Continuity or require it at runtime.
+    if (providers.gradleProperty('continuity_jar').isPresent()) {
+        compileOnly files(providers.gradleProperty('continuity_jar').get())
+    } else {
+        compileOnly("maven.modrinth:continuity:${continuity_artifact}") { transitive = false }
+    }
     compileOnly "maven.modrinth:iris:${iris_artifact}"
     if (providers.gradleProperty('with_iris').isPresent()) {
         runtimeOnly "maven.modrinth:iris:${iris_artifact}"
@@ -61,6 +72,25 @@ tasks.withType(JavaCompile).configureEach {
 
 tasks.named('test') {
     useJUnitPlatform()
+    def testedJar = tasks.named('jar', Jar).flatMap { it.archiveFile }
+    inputs.file(testedJar)
+    systemProperty 'sodiumintel.testJar', testedJar.get().asFile.absolutePath
+    systemProperty 'sodiumintel.auditCpu', providers.gradleProperty('audit_cpu').getOrElse('false')
+    if (providers.gradleProperty('anv_fixtures').isPresent()) {
+        def samples = file(providers.gradleProperty('anv_fixtures').get())
+        inputs.dir(samples)
+        systemProperty 'anv.fixtures', samples.absolutePath
+    }
+    if (providers.gradleProperty('balanced_fixtures').isPresent()) {
+        def samples = file(providers.gradleProperty('balanced_fixtures').get())
+        inputs.dir(samples)
+        systemProperty 'balanced.fixtures', samples.absolutePath
+    }
+    if (providers.gradleProperty('low_fixtures').isPresent()) {
+        def samples = file(providers.gradleProperty('low_fixtures').get())
+        inputs.dir(samples)
+        systemProperty 'low.fixtures', samples.absolutePath
+    }
     if (providers.gradleProperty('lightwind_fixtures').isPresent()) {
         def samples = file(providers.gradleProperty('lightwind_fixtures').get())
         inputs.dir(samples)
@@ -81,13 +111,21 @@ tasks.withType(AbstractArchiveTask).configureEach {
 tasks.named('jar') { from('LICENSE') }
 tasks.named('sourcesJar') { from('LICENSE') }
 
+def anvBench = providers.gradleProperty('anv_dir').isPresent()
+def desktopBench = providers.gradleProperty('anv_desktop').isPresent()
+def vsyncBench = providers.gradleProperty('anv_vsync').isPresent()
 def testBackend = providers.gradleProperty('test_backend').orElse('vulkan').get()
 if (testBackend != 'vulkan') {
     throw new GradleException('This project targets Vulkan exclusively; test_backend must be vulkan')
 }
+def testDriverConfig = providers.gradleProperty('test_driver_config')
 def testShader = providers.gradleProperty('test_shader')
 def testWithoutAddon = providers.gradleProperty('test_without_addon').isPresent()
-def testFolder = "build/client-test/${testBackend}${testWithoutAddon ? '-control' : ''}"
+// Keep the timed client's worlds, logs and settings together, away from
+// desktop indexers which skip dot directories. Ordinary smoke tests keep their path.
+def patrixBench = providers.gradleProperty('anv_patrix')
+def patrixFile = 'Patrix_26.3_32x_basic.zip'
+def testFolder = patrixBench.isPresent() ? "build/.anv-patrix/${testBackend}" : anvBench ? "build/.anv-client/${testBackend}" : "build/client-test/${testBackend}"
 
 fabricApi {
     configureTests {
@@ -99,11 +137,65 @@ fabricApi {
     }
 }
 
+// The Patrix parity probe is loaded only in an explicit pack benchmark.
+configurations.gametestCompileOnly.extendsFrom(configurations.compileOnly)
+
 loom {
     runs {
         named('clientGameTest') {
             runDir testFolder
+            if (patrixBench.isPresent()) vmArg "-Dsodiumintel.anv_patrix=file/${patrixFile}"
+            if (providers.gradleProperty('anv_dir').isPresent()) {
+                vmArg '-Dsodiumintel.anv_trace=true'
+                // Same monotonic clock as the benchmark. No capture hooks on the render thread.
+                // Only this isolated test JVM can opt into a different collector.
+                def gcMode = providers.gradleProperty('anv_gc').getOrElse('default')
+                if (gcMode == 'zgc') {
+                    vmArg '-XX:+UseZGC'
+                    vmArg '-Xlog:gc,gc+phases=info:stdout:timenanos'
+                } else {
+                    if (gcMode == 'g1-16') {
+                        vmArg '-XX:+UseG1GC'
+                        vmArg '-XX:MaxGCPauseMillis=16'
+                    } else if (gcMode in ['g1-12', 'g1-code', 'g1-code-ci2']) {
+                        if (!desktopBench) throw new GradleException(gcMode + ' requires the desktop benchmark')
+                        vmArg '-XX:+UseG1GC'
+                        vmArg '-XX:MaxGCPauseMillis=12'
+                        if (gcMode == 'g1-code-ci2') vmArg '-XX:CICompilerCount=2'
+                        if (gcMode in ['g1-code', 'g1-code-ci2']) {
+                            vmArg '-XX:ReservedCodeCacheSize=512m'
+                            vmArg '-XX:+PrintCommandLineFlags'
+                        }
+                        vmArg '-Xlog:gc+init=info:stdout:timenanos'
+                    } else if (gcMode != 'default') {
+                        throw new GradleException('Unexpected benchmark GC mode')
+                    }
+                    vmArg '-Xlog:gc:stdout:timenanos'
+                    if (providers.gradleProperty('anv_gc_phases').isPresent()) vmArg '-Xlog:gc+phases=debug,gc+ergo+ihop=debug:stdout:timenanos'
+                }
+                if (desktopBench) {
+                    // Mirror the test instance. Confined to runClientGameTest.
+                    vmArg (gcMode in ['g1-12', 'g1-code', 'g1-code-ci2'] ? '-Xms1536m' : '-Xms512m')
+                    vmArg '-Xmx4096m'
+                }
+            }
+            ['anv_dir', 'anv_proof', 'anv_probe', 'anv_profile', 'anv_independent', 'anv_warmup',
+             'anv_seconds', 'anv_cap', 'anv_distance', 'anv_passes', 'anv_preset', 'anv_sweep', 'anv_motion', 'anv_desktop', 'anv_vsync', 'anv_updates', 'anv_jfr'].each { key ->
+                if (providers.gradleProperty(key).isPresent()) vmArg "-Dsodiumintel.${key}=${providers.gradleProperty(key).get()}"
+            }
+            if (providers.gradleProperty('anv_profile').isPresent()) {
+                ['capture', 'gpu', 'gpu.detail', 'auditCpu', 'irisProfiler'].each { flag ->
+                    vmArg "-Dsodiumintel.${flag}=true"
+                }
+            }
             vmArg '-XX:StackShadowPages=32'
+            if (providers.gradleProperty('test_anv_filters').isPresent()) {
+                vmArg '-Dsodiumintel.anv_trace=true'
+                vmArg '-Dsodiumintel.test.anvFilters=true'
+            }
+            if (providers.gradleProperty('test_capture').isPresent()) {
+                vmArg '-Dsodiumintel.capture=true'
+            }
             if (providers.gradleProperty('audit_cpu').isPresent()) {
                 vmArg '-Dsodiumintel.auditCpu=true'
             }
@@ -121,6 +213,9 @@ loom {
             if (providers.gradleProperty('test_dump_shaders').isPresent()) {
                 vmArg '-Dsodiumintel.diagnostics.dumpMakeUpShaders=true'
             }
+            if (providers.gradleProperty('test_dump_all').isPresent()) {
+                vmArg '-Dsodiumintel.diagnostics.dumpAllShaders=true'
+            }
             if (testWithoutAddon) {
                 vmArg '-Dfabric.debug.disableModIds=sodium_intel'
                 vmArg '-Dsodiumintel.test.withoutAddon=true'
@@ -136,31 +231,52 @@ tasks.register('prepareClientGameTest') {
         new File(run, 'options.txt').setText("""version:5023
 preferredGraphicsBackend:"${testBackend}"
 fullscreen:false
-enableVsync:false
+enableVsync:${vsyncBench}
 graphicsPreset:"custom"
-maxAnisotropyBit:1
+guiScale:${desktopBench ? 2 : 0}
+maxAnisotropyBit:2
 textureFiltering:0
 maxFps:120
 renderDistance:8
 simulationDistance:5
 pauseOnLostFocus:false
-overrideWidth:960
-overrideHeight:540
+overrideWidth:${anvBench ? 1366 : 960}
+overrideHeight:${anvBench ? 768 : 540}
 """, 'UTF-8')
 
+        if (patrixBench.isPresent()) {
+            def localPack = new File(file(patrixBench.get()), patrixFile)
+            copy {
+                from localPack
+                into new File(run, 'resourcepacks')
+            }
+            new File(run, 'options.txt').append("resourcePacks:[\"vanilla\",\"fabric\",\"file/${patrixFile}\"]\n", 'UTF-8')
+        }
         def config = new File(run, 'config')
         config.mkdirs()
-        new File(config, 'sodium-intel.properties').setText('stagingAwareScheduling=true\nintegratedWorkerHeadroom=false\n', 'UTF-8')
+        def companion = new File(config, 'sodium-intel.properties')
+        if (testDriverConfig.isPresent()) {
+            companion.bytes = file(testDriverConfig.get()).bytes
+        } else {
+            companion.setText('stagingAwareScheduling=true\nintegratedWorkerHeadroom=false\n', 'UTF-8')
+        }
         if (testShader.isPresent()) {
             if (!providers.gradleProperty('with_iris').isPresent()) {
                 throw new GradleException('test_shader requires -Pwith_iris')
             }
             def shader = file(testShader.get())
             if (!shader.isFile()) throw new GradleException("Shader pack does not exist: ${shader}")
-            copy {
-                from shader
-                into new File(run, 'shaderpacks')
-                rename { 'compatibility-test.zip' }
+            def target = new File(run, 'shaderpacks/compatibility-test.zip')
+            if (!target.isFile() || java.nio.file.Files.mismatch(shader.toPath(), target.toPath()) != -1L) {
+                target.parentFile.mkdirs()
+                java.nio.file.Files.copy(shader.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            }
+            def options = new File(shader.absolutePath + '.txt')
+            def copiedOptions = new File(run, 'shaderpacks/compatibility-test.zip.txt')
+            if (options.isFile()) {
+                copiedOptions.bytes = options.bytes
+            } else {
+                copiedOptions.delete()
             }
             new File(config, 'iris.properties').setText('enableShaders=true\nshaderPack=compatibility-test.zip\n', 'UTF-8')
         } else {
@@ -169,8 +285,56 @@ overrideHeight:540
     }
 }
 
-tasks.named('runClientGameTest') { dependsOn 'prepareClientGameTest' }
+// Exercise the actual release artifacts with the same scene and timing code.
+// Keep the test sources on the classpath, replace only the project mod.
+def testJar = providers.gradleProperty('test_addon_jar')
+tasks.named('runClientGameTest') {
+    dependsOn 'prepareClientGameTest'
+    if (testJar.isPresent()) {
+        def artifact = file(testJar.get())
+        def localMod = sourceSets.main.output.files
+        if (!artifact.isFile()) throw new GradleException("Missing test JAR: ${artifact}")
+        def old = files(classpath.from.toList())
+        setClasspath(old.filter { !localMod.contains(it) } + files(artifact))
+        dependsOn 'gametestClasses'
+        doFirst {
+            if (classpath.files.intersect(localMod) || !classpath.contains(artifact)) {
+                throw new GradleException('Test JAR did not replace the mod classes')
+            }
+        }
+    }
+}
 
+
+// A production Fabric API bundles its modules, unlike the development classpath.
+// Leave compilation and the two GameTest helpers pinned, replace only runtime modules.
+def testApi = providers.gradleProperty('test_fabric_api')
+if (testApi.isPresent()) {
+    def distribution = file(testApi.get())
+    if (!distribution.isFile()) throw new GradleException("Missing Fabric API JAR: ${distribution}")
+    def modules = layout.buildDirectory.dir('compatibility-test/fabric-api')
+    def unpack = tasks.register('prepareFabricApiTest', Sync) {
+        from(zipTree(distribution)) { include 'META-INF/jars/*.jar' }
+        into modules
+    }
+    tasks.named('runClientGameTest') {
+        dependsOn unpack
+        def original = files(classpath.from.toList())
+        def retained = original.filter { jar ->
+            !jar.path.replace(File.separator, '/').contains('/net.fabricmc.fabric-api/') ||
+                    jar.name.startsWith('fabric-client-gametest-api-') || jar.name.startsWith('fabric-gametest-api-')
+        }
+        setClasspath(retained + files(distribution) + fileTree(modules) { include 'META-INF/jars/*.jar' })
+    }
+}
+
+if (patrixBench.isPresent()) {
+    def deps = ['continuity-3.0.1+26.3.jar', 'entity_model_features-3.3.17-26.3-fabric.jar',
+                'entity_texture_features-7.2.11-26.3-fabric.jar'].collect { new File(file(patrixBench.get()), it) }
+    tasks.named('runClientGameTest') {
+        classpath files(deps)
+    }
+}
 
 tasks.register('cpuKernels', JavaExec) {
     dependsOn testClasses

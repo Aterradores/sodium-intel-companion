@@ -3,6 +3,7 @@ package dev.sodiumintel.mixin;
 import dev.sodiumintel.DrawUniformAudit;
 import dev.sodiumintel.DrawUniformPlan;
 import dev.sodiumintel.IntelHardware;
+import static dev.sodiumintel.DriverPlan.Feature.DRAW_UNIFORMS;
 import net.irisshaders.iris.layer.GbufferPrograms;
 import net.irisshaders.iris.pbr.TextureTracker;
 import net.irisshaders.iris.uniforms.CapturedRenderingState;
@@ -24,7 +25,7 @@ abstract class IrisDrawUniformMixin {
 
     @Inject(method = "writeDrawUniforms", at = @At("HEAD"), cancellable = true)
     private static void sodiumIntel$writeActiveUniforms(DrawUniforms u, CallbackInfo ci) {
-        if (!IntelHardware.cachedIntelVulkan() || u == null || u.getClass() != DrawUniforms.class
+        if (!IntelHardware.cachedIntelVulkan(DRAW_UNIFORMS) || u == null || u.getClass() != DrawUniforms.class
                 || !(u instanceof DrawUniformPlan plan)) return;
         int mask = plan.sodiumIntel$drawMask();
         if (mask == ALL) return;

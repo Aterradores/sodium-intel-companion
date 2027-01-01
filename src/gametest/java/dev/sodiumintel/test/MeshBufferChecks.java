@@ -21,7 +21,7 @@ final class MeshBufferChecks {
         var format = ChunkMeshFormats.getCurrent();
         var buffers = new ChunkBuildBuffers(format);
         try {
-            int expected = MeshBufferPolicy.initialVertexCapacity(131_072, IntelCompanion.vulkanTransfers());
+            int expected = MeshBufferPolicy.initialVertexCapacity(131_072, IntelCompanion.terrainMemory());
             Map<?, ?> builders = readField(ChunkBuildBuffers.class, buffers, "builders", Map.class);
             if (builders.isEmpty()) throw new AssertionError("No terrain scratch builders were created");
             ChunkMeshBufferBuilder first = null;

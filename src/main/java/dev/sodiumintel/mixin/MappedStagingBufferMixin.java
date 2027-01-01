@@ -33,7 +33,7 @@ abstract class MappedStagingBufferMixin implements StagingBufferOwner {
     @Shadow private int remaining;
     @Shadow @Final private PriorityQueue<?> fencedRegions;
     @Shadow public abstract void flip();
-    @Unique private boolean sodiumIntel$retriedReclaim;
+    @Unique private Object sodiumIntel$lastIncompleteFence;
     @Unique private GpuDevice sodiumIntel$ownerDevice;
 
     @Inject(method = "<init>", at = @At("RETURN"))
@@ -57,19 +57,24 @@ abstract class MappedStagingBufferMixin implements StagingBufferOwner {
 
     @Inject(method = "flip", at = @At("HEAD"))
     private void sodiumIntel$startReclamationCycle(CallbackInfo callback) {
-        sodiumIntel$retriedReclaim = false;
+        sodiumIntel$lastIncompleteFence = null;
     }
 
     @Inject(method = "enqueueCopy", at = @At("HEAD"))
     private void sodiumIntel$retryCompletedFences(ByteBuffer data, GpuBuffer dest, long offset, CallbackInfo callback) {
+        if (dev.sodiumintel.GpuCapture.ENABLED) dev.sodiumintel.GpuCapture.upload(data.remaining());
         int bytes = data.remaining();
-        if (!sodiumIntel$retriedReclaim && bytes > remaining && bytes <= capacity
+        if (bytes > remaining && bytes <= capacity
                 && !fencedRegions.isEmpty() && IntelCompanion.vulkanTransfers()) {
-            // Sodium's flip polls without waiting. A submit may have completed after the regular update.
-            int previous = remaining;
-            flip();
-            sodiumIntel$retriedReclaim = true;
-            FrameCapture.noteReclaimedStaging(remaining - previous);
+            // Re-poll whenever the head fence has changed since the last unsuccessful poll,
+            // allowing multi-fence reclamation during heavy bursts without spinning on one pending fence.
+            Object head = fencedRegions.first();
+            if (head != sodiumIntel$lastIncompleteFence) {
+                int previous = remaining;
+                flip();
+                sodiumIntel$lastIncompleteFence = fencedRegions.isEmpty() ? null : fencedRegions.first();
+                FrameCapture.noteReclaimedStaging(remaining - previous);
+            }
         }
     }
 
@@ -89,10 +94,12 @@ abstract class MappedStagingBufferMixin implements StagingBufferOwner {
             return;
         }
         batcher.sodiumIntel$beginCopyBatch();
+        long uploadToken = dev.sodiumintel.GpuCapture.ENABLED ? dev.sodiumintel.GpuCapture.openScope("upload") : 0L;
         try {
             original.call();
         } finally {
             batcher.sodiumIntel$endCopyBatch();
+            if (uploadToken != 0L) dev.sodiumintel.GpuCapture.closeScope("upload", uploadToken);
         }
     }
 

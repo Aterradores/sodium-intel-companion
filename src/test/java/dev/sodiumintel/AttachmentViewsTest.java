@@ -13,6 +13,33 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class AttachmentViewsTest {
     @Test
+    void emptyAndPairAreImmutableNullableSnapshots() {
+        var map = new Int2ObjectOpenHashMap<Supplier<String>>();
+        map.put(1, () -> null);
+        map.put(2, () -> "second");
+        var pair = AttachmentViews.snapshot(new int[]{1, 2}, map);
+        map.clear();
+        assertTrue(pair.contains(null));
+        assertTrue(pair.contains("second"));
+        assertFalse(pair.contains("other"));
+        assertEquals(0, pair.indexOf(null));
+        assertEquals(1, pair.indexOf("second"));
+        assertEquals(-1, pair.indexOf("other"));
+        assertEquals(0, pair.lastIndexOf(null));
+        assertEquals(1, pair.lastIndexOf("second"));
+        assertEquals(Arrays.asList(null, "second"), pair);
+        assertThrows(IndexOutOfBoundsException.class, () -> pair.get(2));
+        assertThrows(UnsupportedOperationException.class, () -> pair.set(0, "x"));
+        assertThrows(UnsupportedOperationException.class, () -> pair.removeIf(x -> false));
+        assertThrows(UnsupportedOperationException.class, () -> pair.removeAll(List.of()));
+        assertThrows(UnsupportedOperationException.class, () -> pair.retainAll(pair));
+        assertThrows(UnsupportedOperationException.class, () -> pair.replaceAll(x -> x));
+        assertThrows(UnsupportedOperationException.class, () -> pair.sort(null));
+        assertThrows(UnsupportedOperationException.class, pair::clear);
+        assertThrows(UnsupportedOperationException.class, () -> pair.subList(0, 0).clear());
+        assertThrows(UnsupportedOperationException.class, () -> AttachmentViews.snapshot(new int[0], map).clear());
+    }
+    @Test
     void currentSuppliersRunOncePerOccurrenceAndInOrder() {
         var map = new Int2ObjectOpenHashMap<Supplier<Integer>>();
         var log = new ArrayList<Integer>();

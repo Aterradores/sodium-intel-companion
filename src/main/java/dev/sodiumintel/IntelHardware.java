@@ -1,6 +1,8 @@
 package dev.sodiumintel;
 
 import com.mojang.blaze3d.systems.RenderSystem;
+import dev.sodiumintel.DriverPlan.Feature;
+import dev.sodiumintel.IntelSettings.Mode;
 import com.mojang.renderpearl.api.device.DeviceInfo;
 import com.mojang.renderpearl.api.device.DeviceType;
 import com.mojang.renderpearl.api.device.GpuDevice;
@@ -42,24 +44,63 @@ public final class IntelHardware {
             Architecture.UNKNOWN, DriverBranch.OTHER, VulkanVersion.UNKNOWN, 0,
             false, false, false);
 
-    private static volatile CachedDevice cache = new CachedDevice(null, UNAVAILABLE);
+    private static volatile CachedDevice cache = new CachedDevice(null, UNAVAILABLE, 0L);
 
     private IntelHardware() {
     }
 
     // Callers run on the render thread. Re-evaluate only when the active device changes.
-    public static boolean cachedIntelVulkan() {
+    public static boolean cachedIntelVulkan(Feature feature) {
         CachedDevice snapshot = cache;
-        return RenderSystem.isOnRenderThread() && snapshot.profile().intelVulkan()
+        return RenderSystem.isOnRenderThread() && snapshot.allows(feature)
                 && snapshot.device() == RenderSystem.tryGetDevice();
     }
 
+    /** Thread-safe check for shader/pipeline compiler workers (never requires render thread). */
+    public static boolean allows(Feature feature) {
+        return cache.allows(feature);
+    }
+
+    public static boolean allows(GpuDevice device, Feature feature) {
+        var snapshot = cache;
+        if (snapshot.device() == device) return snapshot.allows(feature);
+        var profile = identifyDevice(device);
+        return profile.intelVulkan() && profile.sessionPlan().has(feature);
+    }
+
+    /** Safe on Iris compiler workers after the live device probe. */
+    public static boolean anvShaders() {
+        return cache.profile().driverBranch() == DriverBranch.MESA_ANV
+                && IntelSettings.startup().mode() == Mode.LINUX_ANV;
+    }
+
     public static Profile current() {
+        return currentDevice().profile();
+    }
+
+    public static boolean currentAllows(Feature feature) {
+        return currentDevice().allows(feature);
+    }
+
+    static boolean transferAllowed(Feature feature) {
+        var snapshot = currentDevice();
+        return snapshot.allows(feature) && snapshot.profile().persistentMapping();
+    }
+
+    private static CachedDevice currentDevice() {
         GpuDevice device = RenderSystem.tryGetDevice();
         CachedDevice snapshot = cache;
         if (device != snapshot.device()) {
             Profile profile = device == null ? UNAVAILABLE : identifyLiveDevice(device);
-            cache = new CachedDevice(device, profile);
+            DriverPlan plan = profile.sessionPlan();
+            long mask = 0;
+            if (profile.intelVulkan()) {
+                for (Feature feature : plan.enabled()) mask |= 1L << feature.ordinal();
+            }
+            WindPausePolicy.configure(plan.has(Feature.WIND_PAUSE));
+            snapshot = new CachedDevice(device, profile, mask);
+            cache = snapshot;
+            if (device != null) IntelCompanion.logDriverPlan(profile, plan);
             if (profile.intel()) {
                 IntelCompanion.LOGGER.info(
                         "Active GPU: {} | {} | {} | profile={} | branch={}{} | vulkan={} | deviceId={} | uma={} | discreteVram={} | ptbr={} | mapped staging={}",
@@ -71,9 +112,8 @@ public final class IntelHardware {
                         profile.unifiedMemory(), profile.discreteVram(), profile.ptbr(),
                         profile.persistentMapping());
             }
-            return profile;
         }
-        return snapshot.profile();
+        return snapshot;
     }
 
     /** Thread-safe lookup for off-thread callers (e.g. shader compiler workers). */
@@ -177,6 +217,21 @@ public final class IntelHardware {
                 : info.vendorName();
         return identify(vendor, info.name(), info.backendName(), info.driverInfo(), wddmVersion,
                 info.type(), info.features().persistentMapping(), deviceId, apiVersion, memoryTopology);
+    }
+
+    /** Only queried when compiling a supported bloom program. */
+    public static boolean fragmentQuads(GpuDevice device) {
+        if (!(device instanceof FrontendGpuDeviceAccess access)
+                || !(access.sodiumIntel$backend() instanceof VulkanDevice backend)) return false;
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            var physical = backend.vkDevice().getPhysicalDevice();
+            var subgroup = org.lwjgl.vulkan.VkPhysicalDeviceSubgroupProperties.calloc(stack).sType$Default();
+            var properties = org.lwjgl.vulkan.VkPhysicalDeviceProperties2.calloc(stack).sType$Default()
+                    .pNext(subgroup.address());
+            org.lwjgl.vulkan.VK11.vkGetPhysicalDeviceProperties2(physical, properties);
+            return (subgroup.supportedStages() & VK10.VK_SHADER_STAGE_FRAGMENT_BIT) != 0
+                    && (subgroup.supportedOperations() & org.lwjgl.vulkan.VK11.VK_SUBGROUP_FEATURE_QUAD_BIT) != 0;
+        }
     }
 
     private static VulkanProbe probeVulkan(GpuDevice device) {
@@ -541,7 +596,9 @@ public final class IntelHardware {
     private record VulkanProbe(int vendorId, int deviceId, int apiVersion, MemoryTopology memoryTopology) {
     }
 
-    private record CachedDevice(GpuDevice device, Profile profile) {
+    // One volatile snapshot per lookup. No property reads or set lookups in draw hooks.
+    private record CachedDevice(GpuDevice device, Profile profile, long permissions) {
+        boolean allows(Feature feature) { return (permissions & (1L << feature.ordinal())) != 0; }
     }
 
     public record Profile(
@@ -560,6 +617,20 @@ public final class IntelHardware {
             boolean unifiedMemory,
             boolean discreteVram,
             boolean ptbr) {
+
+        DriverPlan sessionPlan() {
+            return resolvePlan(IntelSettings.initial(), IntelSettings.startup());
+        }
+
+        DriverPlan resolvePlan(IntelSettings.Values settings, DriverPlan startup) {
+            Mode detected = switch (driverBranch) {
+                case MESA_ANV -> Mode.LINUX_ANV;
+                case WINDOWS_MODERN, WINDOWS_LEGACY_21XX -> Mode.WINDOWS_WDDM;
+                case OTHER -> startup.mode();
+            };
+            var plan = DriverPlan.resolve(settings, detected).limitedTo(startup);
+            return plan.forDevice(intelVulkan(), isWindowsWddm(), driverBranch == DriverBranch.MESA_ANV);
+        }
 
         public boolean intelVulkan() {
             return intel && vulkan;

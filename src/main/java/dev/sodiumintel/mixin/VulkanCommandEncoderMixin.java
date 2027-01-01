@@ -22,8 +22,6 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 
-import java.util.List;
-
 /**
  * Scoped copy-barrier batching for {@code MappedStagingBuffer.flush()} ONLY.
  *
@@ -81,6 +79,7 @@ abstract class VulkanCommandEncoderMixin implements VulkanCopyBatchControl {
             return false;
         }
         if (srcVk.isClosed() || dstVk.isClosed()
+                || srcVk.vkBuffer() == dstVk.vkBuffer()
                 || (srcVk.usage() & GpuBuffer.USAGE_COPY_SRC) == 0
                 || (dstVk.usage() & GpuBuffer.USAGE_COPY_DST) == 0) {
             return false;
@@ -88,8 +87,8 @@ abstract class VulkanCommandEncoderMixin implements VulkanCopyBatchControl {
         long length = src.length();
         if (length <= 0L || length != dst.length()
                 || src.offset() < 0L || dst.offset() < 0L
-                || src.offset() + length > srcVk.size()
-                || dst.offset() + length > dstVk.size()) {
+                || src.offset() > srcVk.size() - length
+                || dst.offset() > dstVk.size() - length) {
             return false;
         }
 
@@ -113,7 +112,7 @@ abstract class VulkanCommandEncoderMixin implements VulkanCopyBatchControl {
 
     @Override
     public void sodiumIntel$flushPendingBatchedCopies() {
-        this.sodiumIntel$copyBatch.flushPendingRegions(this::sodiumIntel$emitCopyRegions);
+        this.sodiumIntel$copyBatch.beforeDirectCopy(this::sodiumIntel$emitCopyRegions, this::sodiumIntel$emitBarrier);
     }
 
     @Override
@@ -128,24 +127,38 @@ abstract class VulkanCommandEncoderMixin implements VulkanCopyBatchControl {
     private void sodiumIntel$emitCopyRegions(
             long srcVkBuffer,
             long dstVkBuffer,
-            List<TerrainBarrierPolicy.CopyRegion> regions,
+            long[] srcOffsets,
+            long[] dstOffsets,
+            long[] sizes,
             int fromIndex,
             int count) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            VkBufferCopy.Buffer vkRegions = VkBufferCopy.calloc(count, stack);
-            for (int i = 0; i < count; i++) {
-                TerrainBarrierPolicy.CopyRegion region = regions.get(fromIndex + i);
-                vkRegions.get(i)
-                        .srcOffset(region.srcOffset())
-                        .dstOffset(region.dstOffset())
-                        .size(region.size());
+            // All three VkBufferCopy fields are assigned before vkCmdCopyBuffer.
+            VkBufferCopy.Buffer vkRegions = VkBufferCopy.malloc(count, stack);
+            int written = 0;
+            for (int i = fromIndex, limit = fromIndex + count; i < limit;) {
+                int end = TerrainBarrierPolicy.JOIN_REGIONS && srcVkBuffer != dstVkBuffer
+                        ? TerrainBarrierPolicy.contiguousEnd(srcOffsets, dstOffsets, sizes, i, limit) : i + 1;
+                long srcOff = srcOffsets[i];
+                long dstOff = dstOffsets[i];
+                long bytes = sizes[i];
+                if (end > i + 1) {
+                    int last = end - 1;
+                    bytes = srcOffsets[last] - srcOff + sizes[last];
+                }
+                vkRegions.get(written++)
+                        .srcOffset(srcOff)
+                        .dstOffset(dstOff)
+                        .size(bytes);
+                i = end;
             }
+            if (written < count) vkRegions.limit(written);
             VK12.vkCmdCopyBuffer(
                     ((VulkanCommandEncoderAccess) this).sodiumIntel$commandBuffer(),
                     srcVkBuffer,
                     dstVkBuffer,
                     vkRegions);
-            TerrainBarrierBridge.noteMultiRegionCopyCall();
+            TerrainBarrierBridge.noteMultiRegionCopyCall(count, written);
         }
     }
 

@@ -1,5 +1,7 @@
 # LightCPU 1 test report
 
+Historical results for 0.5.1-alpha.1. See [Phase 6](PHASE-6.md) for the 0.5.2-alpha.25 measurements on Linux.
+
 **Question.** Does LightCPU 1 reduce CPU time and Java allocation while preserving LightWind 1's rendering behavior?
 
 **Finding.** Allocation rates fell in both scenes. Pooled process CPU time per frame also fell, but one run in each pair got worse. The fixed scene had 10 more frames over 50 ms. We need more independent runs before drawing conclusions about typical gameplay.

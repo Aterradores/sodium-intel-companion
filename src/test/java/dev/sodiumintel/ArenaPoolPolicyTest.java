@@ -12,6 +12,70 @@ class ArenaPoolPolicyTest {
     private static final long MIB = 1024L * 1024L;
 
     @Test
+    void immediateReleaseDoesNotRetainInputAndHandlesDynamicSlotCounts() {
+        long[] sizes = {1, 2, -1, 3};
+        long[] stamps = {1, 2, 3, 4};
+        var ready = ArenaPoolPolicy.planRelease(sizes, stamps, 4, 10);
+        org.junit.jupiter.api.Assertions.assertSame(ready, ArenaPoolPolicy.planRelease(sizes, stamps, 4, 10));
+        assertEquals(2, ready.targetSlot());
+        assertArrayEquals(new long[]{1, 2, -1, 3}, sizes);
+        assertArrayEquals(new long[]{1, 2, 3, 4}, stamps);
+        long[] extended = {1, 1, 1, 1, 1, 1, 1, 1, 0};
+        assertEquals(8, ArenaPoolPolicy.planRelease(extended, extended, 2, 10).targetSlot());
+        assertTrue(ArenaPoolPolicy.planRelease(new long[]{0, Long.MAX_VALUE, 1}, new long[3],
+                1, Long.MAX_VALUE).closeIncoming());
+    }
+
+    @Test
+    void planMatchesIndependentEvictionOracle() {
+        var random = new java.util.Random(142620);
+        for (int sample = 0; sample < 10_000; sample++) {
+            long[] sizes = new long[1 + random.nextInt(12)], stamps = new long[sizes.length];
+            long total = 0;
+            for (int i = 0; i < sizes.length; i++) {
+                sizes[i] = random.nextInt(7) - 1;
+                stamps[i] = random.nextInt(5);
+                total += Math.max(0, sizes[i]);
+            }
+            long[] working = sizes.clone(), originalStamps = stamps.clone();
+            long allowance = random.nextInt(25);
+            var plan = ArenaPoolPolicy.planRelease(sizes, stamps, 2, allowance + 2);
+            assertFalse(plan.closeIncoming());
+            assertArrayEquals(working, sizes);
+            assertArrayEquals(originalStamps, stamps);
+            int count = 0;
+            while (true) {
+                int hole = -1, victim = -1;
+                boolean duplicate = false;
+                for (int i = 0; i < working.length; i++) {
+                    if (working[i] <= 0) {
+                        if (hole < 0) hole = i;
+                        continue;
+                    }
+                    boolean repeated = false;
+                    for (int j = 0; j < working.length; j++) {
+                        if (i != j && working[j] == working[i]) repeated = true;
+                    }
+                    if (victim < 0 || (repeated && !duplicate)
+                            || (repeated == duplicate && stamps[i] < stamps[victim])) {
+                        victim = i;
+                        duplicate = repeated;
+                    }
+                }
+                if (hole >= 0 && total <= allowance) {
+                    assertEquals(hole, plan.targetSlot());
+                    assertEquals(count, plan.evictSlots().length);
+                    break;
+                }
+                assertTrue(victim >= 0);
+                assertEquals(victim, plan.evictSlots()[count++]);
+                total -= working[victim];
+                working[victim] = 0;
+            }
+        }
+    }
+
+    @Test
     void scopesBudgetToWindowsWddmAndSeparatesUmaFromDiscreteArc() {
         var uhd620 = IntelHardware.identify(
                 "INTEL", "Intel(R) UHD Graphics 620", "Vulkan",

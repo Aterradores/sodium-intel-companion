@@ -4,6 +4,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import dev.sodiumintel.CpuAudit;
 import dev.sodiumintel.IntelHardware;
+import static dev.sodiumintel.DriverPlan.Feature.IRIS_VIEWS;
 import dev.sodiumintel.RenderView;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
@@ -22,7 +23,7 @@ abstract class IrisSamplerViewsMixin {
     @WrapOperation(method = "getSamplers", at = @At(value = "INVOKE",
             target = "Ljava/util/Collections;unmodifiableMap(Ljava/util/Map;)Ljava/util/Map;"), require = 0)
     private Map<?, ?> sodiumIntel$samplers(Map<?, ?> input, Operation<Map<?, ?>> original) {
-        if (!IntelHardware.cachedIntelVulkan()) return original.call(input);
+        if (!IntelHardware.cachedIntelVulkan(IRIS_VIEWS)) return original.call(input);
         var cached = sodiumIntel$samplers;
         if (cached == null || cached.source() != input) {
             sodiumIntel$samplers = cached = new RenderView(input, original.call(input));
@@ -35,7 +36,7 @@ abstract class IrisSamplerViewsMixin {
     @WrapOperation(method = "getImages", at = @At(value = "INVOKE",
             target = "Ljava/util/Collections;unmodifiableMap(Ljava/util/Map;)Ljava/util/Map;"), require = 0)
     private Map<?, ?> sodiumIntel$images(Map<?, ?> input, Operation<Map<?, ?>> original) {
-        if (!IntelHardware.cachedIntelVulkan()) return original.call(input);
+        if (!IntelHardware.cachedIntelVulkan(IRIS_VIEWS)) return original.call(input);
         var cached = sodiumIntel$images;
         if (cached == null || cached.source() != input) {
             sodiumIntel$images = cached = new RenderView(input, original.call(input));

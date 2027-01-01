@@ -21,11 +21,13 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(value = DefaultChunkRenderer.class, remap = false)
 abstract class TerrainFaceCacheMixin {
     @Unique private boolean sodiumIntel$checkFaceKeys;
+    @Unique private static final boolean SODIUMINTEL$TRACE = Boolean.getBoolean("sodiumintel.anv_trace");
+    @Unique private boolean sodiumIntel$reported;
 
     @Inject(method = "prepare", at = @At("HEAD"))
     private void sodiumIntel$selectFaceCacheFix(ChunkRenderListIterable lists, CameraTransform camera,
                                               boolean indexed, CallbackInfo callback) {
-        sodiumIntel$checkFaceKeys = IntelHardware.current().intelVulkan();
+        sodiumIntel$checkFaceKeys = IntelHardware.currentAllows(dev.sodiumintel.DriverPlan.Feature.FACE_CULLING_CACHE);
     }
 
     @WrapOperation(method = "prepare", at = @At(value = "INVOKE", target =
@@ -42,6 +44,10 @@ abstract class TerrainFaceCacheMixin {
             // its all-scope invalidation is reserved for geometry changes. Never clear prepared
             // regular commands while preparing a shadow scope, which disables face culling.
             region.clearAllCachedBatches();
+        }
+        if (SODIUMINTEL$TRACE && !sodiumIntel$reported && sodiumIntel$checkFaceKeys && useBlockFaceCulling) {
+            sodiumIntel$reported = true;
+            dev.sodiumintel.IntelCompanion.LOGGER.info("ANV face key checked");
         }
         return original.call(region, pass);
     }

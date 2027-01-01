@@ -68,6 +68,11 @@ abstract class DestructionQueueMixin implements DestructionQueueControl {
         // An exception in admission leaves the original index and slot intact.
         int nextIndex = (this.currentDestructionQueueIndex + 1) % this.destructionQueues.size();
         ReferenceArrayList<Object> toDestroy = this.destructionQueues.get(nextIndex);
+        if (toDestroy.isEmpty()) {
+            // No callbacks can add entries during an empty rotation. Keep this empty list in place.
+            this.currentDestructionQueueIndex = nextIndex;
+            return false;
+        }
         ReferenceArrayList<Object> replacement = new ReferenceArrayList<>();
         List<VulkanGpuBuffer.Direct> asyncBuffers = null;
         List<Integer> asyncIndices = null;
@@ -84,7 +89,9 @@ abstract class DestructionQueueMixin implements DestructionQueueControl {
                 }
                 if (duplicate) {
                     // One resource must never be submitted twice, even if the native slot contains aliases.
-                    toDestroy.set(i, null);
+                    // A failed admission can still leave this slot to the original close path,
+                    // which does not skip null entries. No previously recorded index shifts.
+                    toDestroy.remove(i--);
                 } else {
                     asyncBuffers.add(buffer);
                     asyncIndices.add(i);
@@ -92,6 +99,7 @@ abstract class DestructionQueueMixin implements DestructionQueueControl {
             }
         }
         boolean submitted = false;
+        long admissionStart = UniformBindingDiagnostics.ENABLED && asyncBuffers != null ? System.nanoTime() : 0L;
         if (asyncBuffers != null) {
             long[] sizes = new long[asyncBuffers.size()];
             for (int i = 0; i < sizes.length; i++) sizes[i] = asyncBuffers.get(i).size();
@@ -99,25 +107,28 @@ abstract class DestructionQueueMixin implements DestructionQueueControl {
                 submitted = this.sodiumIntel$ensureAsyncDestroyer().submitBatch(
                         asyncBuffers, sizes, DestructionPacingPolicy.softPendingBytesThreshold(IntelHardware.current()));
             } catch (DestructionPacingPolicy.AsyncBufferDestroyer.AlreadyOwnedException conflict) {
-                // The worker remains owner even if it completes before this handler runs.
+                // The original submitter or the worker remains the sole owner.
                 // Remove only those aliases; leave all unaccepted resources in the original slot.
                 for (int i = 0; i < toDestroy.size(); i++) {
                     Object item = toDestroy.get(i);
                     for (Object owned : conflict.identities()) {
-                        if (item == owned) { toDestroy.set(i, null); break; }
+                        if (item == owned) { toDestroy.remove(i--); break; }
                     }
                 }
                 throw conflict;
             }
         }
+        long admissionNs = UniformBindingDiagnostics.ENABLED && asyncBuffers != null
+                ? System.nanoTime() - admissionStart : 0L;
         // Once accepted, only the worker owns these items; never fall back on them.
         if (submitted) for (int index : asyncIndices) toDestroy.set(index, null);
         this.destructionQueues.set(nextIndex, replacement);
         this.currentDestructionQueueIndex = nextIndex;
 
         int immediateCount = 0;
-        for (Object item : toDestroy) if (item != null) immediateCount++;
+        for (int i = 0; i < toDestroy.size(); i++) if (toDestroy.get(i) != null) immediateCount++;
         int destroyedCount = submitted ? asyncBuffers.size() : 0;
+        long syncStart = UniformBindingDiagnostics.ENABLED && immediateCount > 0 ? System.nanoTime() : 0L;
         if (immediateCount > 0) {
             boolean began = false;
             try {
@@ -137,9 +148,19 @@ abstract class DestructionQueueMixin implements DestructionQueueControl {
                 } finally {
                     // Preserve unattempted resources if begin/destroy/end throws.
                     // Keep entries added to the replacement slot during callbacks as well.
-                    for (Object item : toDestroy) if (item != null) replacement.add(item);
+                    for (int i = 0; i < toDestroy.size(); i++) {
+                        Object item = toDestroy.get(i);
+                        if (item != null) replacement.add(item);
+                    }
                 }
             }
+        }
+        if (UniformBindingDiagnostics.ENABLED) {
+            long syncNs = immediateCount == 0 ? 0L : System.nanoTime() - syncStart;
+            IntelCompanion.LOGGER.info(
+                    "SODIUMINTEL_DQ_DIAG event=rotate offered={} accepted={} rejected={} admissionNs={} syncCount={} syncNs={} worker={}",
+                    asyncBuffers == null ? 0 : asyncBuffers.size(), submitted, asyncBuffers != null && !submitted,
+                    admissionNs, immediateCount, syncNs, this.sodiumIntel$snapshot());
         }
         return destroyedCount > 0;
     }
@@ -149,6 +170,11 @@ abstract class DestructionQueueMixin implements DestructionQueueControl {
         this.sodiumIntel$drainAsyncPending();
         this.sodiumIntel$bypassPacingRotates = Math.max(
                 this.sodiumIntel$bypassPacingRotates, this.destructionQueues.size());
+    }
+
+    @Override
+    public boolean sodiumIntel$drainPendingAsync() {
+        return this.sodiumIntel$drainAsyncPending();
     }
 
     @Override
@@ -190,6 +216,15 @@ abstract class DestructionQueueMixin implements DestructionQueueControl {
 
     @Unique
     private void sodiumIntel$destroyDirectBufferOffThread(VulkanGpuBuffer.Direct buffer) {
-        buffer.destroy();
+        if (!UniformBindingDiagnostics.ENABLED) {
+            buffer.destroy();
+            return;
+        }
+        long start = System.nanoTime();
+        try {
+            buffer.destroy();
+        } finally {
+            IntelCompanion.LOGGER.info("SODIUMINTEL_DQ_DIAG event=worker destroyNs={}", System.nanoTime() - start);
+        }
     }
 }

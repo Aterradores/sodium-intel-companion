@@ -17,6 +17,73 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class TerrainBarrierPolicyTest {
+    @Test
+    void onlyMergeDualContinuityInsideOneCall() {
+        List<CopyRegion> regions = List.of(new CopyRegion(0, 64, 8), new CopyRegion(8, 72, 4),
+                new CopyRegion(12, 76, 16), new CopyRegion(28, 96, 8), new CopyRegion(40, 104, 8));
+        assertEquals(3, TerrainBarrierPolicy.contiguousEnd(regions, 0, 5));
+        assertEquals(2, TerrainBarrierPolicy.contiguousEnd(regions, 0, 2));
+        assertEquals(3, TerrainBarrierPolicy.contiguousEnd(regions, 1, 5));
+        assertEquals(4, TerrainBarrierPolicy.contiguousEnd(regions, 3, 5));
+    }
+
+    @Test
+    void doNotJoinOverlapsEmptyNegativeOrOverflowingRanges() {
+        for (CopyRegion r : List.of(new CopyRegion(4, 4, 8), new CopyRegion(8, 8, 0),
+                new CopyRegion(8, 8, Long.MAX_VALUE), new CopyRegion(-1, 8, 4))) {
+            assertEquals(1, TerrainBarrierPolicy.contiguousEnd(List.of(new CopyRegion(0, 0, 8), r), 0, 2));
+        }
+    }
+
+    @Test
+    void directFallbackOrdersEvenThePrimaryButDoesNotAddAnInitialBarrier() {
+        var session = new CopyBatchSession();
+        var events = new ArrayList<String>();
+        TerrainBarrierPolicy.RegionEmitter copy = (s,d,r,o,c) -> events.add("copy");
+        TerrainBarrierPolicy.BarrierEmitter sync = m -> events.add(
+                m == TerrainBarrierPolicy.FULL_BARRIER ? "full" : "scoped");
+        session.begin();
+        session.beforeDirectCopy(copy, sync);
+        assertTrue(events.isEmpty());
+        session.recordPrimaryCopy(1, 0, 16, SODIUM_ARENA_USAGE);
+        session.beforeDirectCopy(copy, sync);
+        session.recordPrimaryCopy(1, 0, 16, SODIUM_ARENA_USAGE);
+        assertTrue(session.enqueueSecondaryCopy(2, 1, 64, 16, 16, SODIUM_ARENA_USAGE, copy, sync));
+        session.beforeDirectCopy(copy, sync);
+        session.end(copy, sync);
+        assertEquals(List.of("full", "copy", "full", "scoped"), events);
+    }
+    @Test
+    void overlapOracleForUnsortedMultiBufferWritesAndContiguousTails() {
+        assertTrue(TerrainBarrierPolicy.rangesOverlap(Long.MAX_VALUE - 8, 9, Long.MAX_VALUE, 1));
+        var random = new java.util.Random(620);
+        var session = new CopyBatchSession();
+        var seen = new java.util.BitSet[4];
+        for (int j = 0; j < seen.length; j++) seen[j] = new java.util.BitSet();
+        for (int pass = 0; pass < 32; pass++) {
+            for (var bits : seen) bits.clear();
+            session.begin();
+            session.recordPrimaryCopy(1, 0, 16, SODIUM_ARENA_USAGE);
+            seen[1].set(0, 16);
+            var counts = new int[2];
+            int expected = 0;
+            for (int i = 1; i <= 512; i++) {
+                int buffer = i < 120 ? 1 : random.nextInt(1, 4);
+                int offset = i < 120 ? i * 16 : random.nextInt(2048);
+                int length = i < 120 ? 16 : random.nextInt(1, 48);
+                if (!seen[buffer].get(offset, offset + length).isEmpty()) {
+                    expected++;
+                    for (var bits : seen) bits.clear();
+                }
+                seen[buffer].set(offset, offset + length);
+                assertTrue(session.enqueueSecondaryCopy(7, buffer, i * 64L, offset, length, SODIUM_ARENA_USAGE,
+                        (s, d, r, o, c) -> counts[0] += c, m -> counts[1]++));
+                assertEquals(expected, counts[1]);
+            }
+            session.end((s, d, r, o, c) -> counts[0] += c, m -> {});
+            assertEquals(512, counts[0]);
+        }
+    }
     private static final int SODIUM_ARENA_USAGE =
             GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_COPY_SRC | GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_INDEX;
 
@@ -215,5 +282,60 @@ class TerrainBarrierPolicyTest {
         assertFalse(session.isActive());
         assertTrue(outer.scoped());
         assertEquals(1, barriers.size());
+    }
+
+    @Test
+    void primitiveEmitterAndFlatArrayGrowthMatchLegacySemantics() {
+        long[] src = {0, 8, 12, 28, 40};
+        long[] dst = {64, 72, 76, 96, 104};
+        long[] sz = {8, 4, 16, 8, 8};
+        assertEquals(3, TerrainBarrierPolicy.contiguousEnd(src, dst, sz, 0, 5));
+        assertEquals(2, TerrainBarrierPolicy.contiguousEnd(src, dst, sz, 0, 2));
+        assertEquals(4, TerrainBarrierPolicy.contiguousEnd(src, dst, sz, 3, 5));
+
+        var session = new CopyBatchSession();
+        var emitted = new ArrayList<CopyRegion>();
+        var barriers = new ArrayList<BarrierMasks>();
+        TerrainBarrierPolicy.PrimitiveRegionEmitter prim = (s, d, so, doff, lens, from, count) -> {
+            for (int i = from; i < from + count; i++) {
+                emitted.add(new CopyRegion(so[i], doff[i], lens[i]));
+            }
+        };
+
+        session.begin();
+        session.recordPrimaryCopy(100L, 0L, 16L, SODIUM_ARENA_USAGE);
+        // Enqueue 300 disjoint non-contiguous copies across multiple buffers to exercise
+        // both pending* and seen* array growth (>32) and MAX_REGIONS_PER_CALL (256) splitting.
+        for (int i = 1; i <= 300; i++) {
+            assertTrue(session.enqueueSecondaryCopy(
+                    10L, 100L, i * 32L, i * 64L, 16L, SODIUM_ARENA_USAGE, prim, barriers::add));
+        }
+        BarrierMasks endMask = session.end(prim, barriers::add);
+        assertTrue(endMask.scoped());
+        assertEquals(300, emitted.size());
+        assertEquals(new CopyRegion(32L, 64L, 16L), emitted.getFirst());
+        assertEquals(new CopyRegion(300 * 32L, 300 * 64L, 16L), emitted.getLast());
+        assertEquals(1, barriers.size());
+    }
+
+    @Test
+    void softShrinkRestoresOversizedArraysAfterPeak() {
+        var session = new CopyBatchSession();
+        var barriers = new ArrayList<BarrierMasks>();
+        int[] totalEmitted = {0};
+        TerrainBarrierPolicy.PrimitiveRegionEmitter prim = (s, d, so, doff, lens, from, count) -> totalEmitted[0] += count;
+
+        session.begin();
+        session.recordPrimaryCopy(100L, 0L, 16L, SODIUM_ARENA_USAGE);
+        for (int i = 1; i <= 2500; i++) {
+            assertTrue(session.enqueueSecondaryCopy(
+                    10L, 100L, i * 32L, i * 64L, 16L, SODIUM_ARENA_USAGE, prim, barriers::add));
+        }
+        assertTrue(session.pendingCapacityForTest() > CopyBatchSession.SHRINK_THRESHOLD);
+        assertTrue(session.seenCapacityForTest() > CopyBatchSession.SHRINK_THRESHOLD);
+        session.end(prim, barriers::add);
+        assertEquals(2500, totalEmitted[0]);
+        assertEquals(CopyBatchSession.SHRINK_TARGET, session.pendingCapacityForTest());
+        assertEquals(CopyBatchSession.SHRINK_TARGET, session.seenCapacityForTest());
     }
 }

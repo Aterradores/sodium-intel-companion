@@ -15,6 +15,7 @@ public final class WddmDestructionBridge {
     }
 
     public static DestructionPacingPolicy.AsyncBufferDestroyer.Snapshot snapshot() {
+        if (!IntelHardware.allows(DriverPlan.Feature.WDDM_DESTRUCTION)) return null;
         GpuDevice device = RenderSystem.tryGetDevice();
         if (!(device instanceof FrontendGpuDeviceAccess frontend)) return null;
         if (!(frontend.sodiumIntel$backend() instanceof VulkanDevice vulkanDevice)) return null;
@@ -30,6 +31,7 @@ public final class WddmDestructionBridge {
      * next ring rotation so resources from an unloaded world never linger in memory.
      */
     public static void drainOnWorldUnload() {
+        if (!IntelHardware.allows(DriverPlan.Feature.WDDM_DESTRUCTION)) return;
         GpuDevice device = RenderSystem.tryGetDevice();
         if (!(device instanceof FrontendGpuDeviceAccess frontend)) return;
         if (!(frontend.sodiumIntel$backend() instanceof VulkanDevice vulkanDevice)) return;
@@ -38,5 +40,24 @@ public final class WddmDestructionBridge {
                 && access.sodiumIntel$destroyQueue() instanceof DestructionQueueControl control) {
             control.sodiumIntel$drainOnUnload();
         }
+    }
+
+    /**
+     * Proactively finishes already-GPU-idle off-thread buffer destructions before a large
+     * native arena allocation ({@code >= 128 MiB}) so retired buffers do not coexist with the
+     * incoming allocation in WDDM shared memory. Does not disable future async pacing.
+     */
+    public static boolean drainPendingAsyncBeforeLargeAlloc() {
+        if (!IntelHardware.allows(DriverPlan.Feature.WDDM_DESTRUCTION)) return false;
+        GpuDevice device = RenderSystem.tryGetDevice();
+        if (!(device instanceof FrontendGpuDeviceAccess frontend)) return false;
+        if (!(frontend.sodiumIntel$backend() instanceof VulkanDevice vulkanDevice)) return false;
+        VulkanCommandEncoder encoder = vulkanDevice.createCommandEncoder();
+        if (encoder instanceof VulkanCommandEncoderAccess access
+                && access.sodiumIntel$destroyQueue() instanceof DestructionQueueControl control
+                && control.sodiumIntel$pendingDeferredBytes() > 0L) {
+            return control.sodiumIntel$drainPendingAsync();
+        }
+        return false;
     }
 }

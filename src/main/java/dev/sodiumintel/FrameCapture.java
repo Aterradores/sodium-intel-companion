@@ -1,6 +1,7 @@
 package dev.sodiumintel;
 
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.network.chat.Component;
@@ -24,20 +25,55 @@ public final class FrameCapture {
                     + "backend,gpu,driver,pacing,worker_headroom,intel_architecture,intel_driver_branch,wddm_driver,gc_count,gc_pause_ms\n";
 
     private static final int MAX_FRAMES = 60_000;
+    private static final boolean PROFILE_IRIS = resolveIrisProfilerEnabled();
+    private static int autoSeconds = PROFILE_IRIS ? Integer.getInteger("sodiumintel.irisProfiler.autoSeconds", 0) : 0;
+    private static volatile IrisFrameProfiler profiler;
     private static Session active;
 
     private FrameCapture() {
     }
 
+    static boolean isIrisProfilerEnabled(boolean requested, String irisVersion) {
+        return requested && MakeUpShaderPolicy.isSupportedIrisVersion(irisVersion);
+    }
+
+    private static boolean resolveIrisProfilerEnabled() {
+        boolean requested = Boolean.getBoolean("sodiumintel.irisProfiler");
+        if (!requested) return false;
+        try {
+            String irisVersion = FabricLoader.getInstance().getModContainer("iris")
+                    .map(mod -> mod.getMetadata().getVersion().getFriendlyString())
+                    .orElse(null);
+            return isIrisProfilerEnabled(true, irisVersion);
+        } catch (RuntimeException loaderUnavailable) {
+            return false;
+        }
+    }
+
     static int start(FabricClientCommandSource source, int seconds) {
+        if (!IntelSettings.startup().has(DriverPlan.Feature.FRAME_CAPTURE)) {
+            source.sendError(Component.translatable("sodium_intel.capture.disabled"));
+            return 0;
+        }
         var client = source.getClient();
         if (active != null || client.level == null) {
             source.sendError(Component.translatable(active != null ? "sodium_intel.capture.active" : "sodium_intel.capture.no_world"));
             return 0;
         }
-        active = new Session(client, client.level, IntelHardware.current(), IntelSettings.values(), seconds);
+        begin(client, seconds);
         source.sendFeedback(Component.translatable("sodium_intel.capture.started", seconds));
         return 1;
+    }
+
+    private static void begin(Minecraft client, int seconds) {
+        autoSeconds = 0;
+        active = new Session(client, client.level, IntelHardware.current(), IntelSettings.values(), seconds);
+        if (PROFILE_IRIS) profiler = new IrisFrameProfiler();
+    }
+
+    public static IrisFrameProfiler.Window irisFrame() {
+        var capture = profiler;
+        return capture == null ? null : capture.current();
     }
 
     static int stop(FabricClientCommandSource source) {
@@ -71,7 +107,16 @@ public final class FrameCapture {
 
     public static void endFrame(long duration) {
         var session = active;
-        if (session == null) return;
+        if (session == null) {
+            if (PROFILE_IRIS && autoSeconds >= 5 && autoSeconds <= 120) {
+                var client = Minecraft.getInstance();
+                if (client.level != null && client.gui.screen() == null && client.isWindowActive()
+                        && !client.isPaused() && client.gui.overlay() == null) {
+                    begin(client, autoSeconds);
+                }
+            }
+            return;
+        }
 
         var client = session.client;
         if (client.level != session.level || !session.settings.equals(IntelSettings.values())
@@ -81,6 +126,10 @@ public final class FrameCapture {
         }
 
         long elapsed = System.nanoTime() - session.started;
+        boolean eligible = client.gui.screen() == null && client.gui.overlay() == null
+                && client.isWindowActive() && !client.isPaused();
+        boolean record = duration > 0 && eligible && session.previousFrameEligible;
+        var irisSample = PROFILE_IRIS ? profiler.rotate(record) : null;
         long gcCountNow = totalGcCount(session.gcBeans);
         long gcTimeMsNow = totalGcTimeMs(session.gcBeans);
         long deltaGcCount = Math.max(0L, gcCountNow - session.lastGcCount);
@@ -88,9 +137,9 @@ public final class FrameCapture {
         session.lastGcCount = gcCountNow;
         session.lastGcTimeMs = gcTimeMsNow;
 
-        boolean eligible = client.gui.screen() == null && client.isWindowActive() && !client.isPaused();
-        if (duration > 0 && eligible && session.previousFrameEligible) {
+        if (record) {
             int index = session.frames++;
+            if (PROFILE_IRIS) session.iris[index] = irisSample;
             session.elapsedNanos[index] = elapsed;
             session.frameNanos[index] = duration;
             session.uploadNanos[index] = session.uploadTime;
@@ -184,6 +233,12 @@ public final class FrameCapture {
     private static void finish(boolean shuttingDown) {
         Session completed = active;
         active = null;
+        if (PROFILE_IRIS) {
+            var capture = profiler;
+            profiler = null;
+            capture.close();
+            IntelCompanion.LOGGER.info("SODIUMINTEL_IRIS_CAPTURE {}", capture.report());
+        }
         try {
             var destruction = WddmDestructionBridge.snapshot();
             IntelCompanion.LOGGER.info("SODIUMINTEL_DQ_CAPTURE lifetime_snapshot_logical_bytes={}",
@@ -215,7 +270,7 @@ public final class FrameCapture {
             Path file = directory.resolve(name);
             try {
                 try (var output = Files.newBufferedWriter(temporary)) {
-                    output.write(CSV_HEADER);
+                    output.write(PROFILE_IRIS ? CSV_HEADER.stripTrailing() + IrisFrameProfiler.CSV_SUFFIX + "\n" : CSV_HEADER);
                     String metadata = "," + quote(session.profile.backend()) + "," + quote(session.profile.name())
                             + "," + quote(session.profile.driver()) + "," + session.settings.pacing()
                             + "," + session.settings.workerHeadroom()
@@ -225,7 +280,8 @@ public final class FrameCapture {
                     for (int i = 0; i < session.frames; i++) {
                         output.write((i + 1) + "," + session.elapsedNanos[i] + "," + session.frameNanos[i] + ","
                                 + session.uploadNanos[i] + "," + session.mappedSpillBytes[i] + "," + session.reclaimedStagingBytes[i]
-                                + metadata + "," + session.frameGcCount[i] + "," + session.frameGcPauseMs[i] + "\n");
+                                + metadata + "," + session.frameGcCount[i] + "," + session.frameGcPauseMs[i]
+                                + (PROFILE_IRIS ? session.iris[i].csvSuffix() : "") + "\n");
                     }
                 }
                 Files.move(temporary, file);
@@ -298,6 +354,7 @@ public final class FrameCapture {
         private final int[] reclaimedStagingBytes = new int[MAX_FRAMES];
         private final int[] frameGcCount = new int[MAX_FRAMES];
         private final int[] frameGcPauseMs = new int[MAX_FRAMES];
+        private final IrisFrameProfiler.Window[] iris = PROFILE_IRIS ? new IrisFrameProfiler.Window[MAX_FRAMES] : null;
         private int frames;
         private long uploadTime;
         private long spillBytes;

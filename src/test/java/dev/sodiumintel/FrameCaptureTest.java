@@ -75,4 +75,13 @@ class FrameCaptureTest {
         assertTrue(FrameCapture.CSV_HEADER.endsWith(
                 "intel_architecture,intel_driver_branch,wddm_driver,gc_count,gc_pause_ms\n"));
     }
+
+    @Test
+    void irisProfilerRequiresBothOptInAndSupportedIrisVersion() {
+        assertTrue(FrameCapture.isIrisProfilerEnabled(true, MakeUpShaderPolicy.SUPPORTED_IRIS_VERSION));
+        assertTrue(!FrameCapture.isIrisProfilerEnabled(false, MakeUpShaderPolicy.SUPPORTED_IRIS_VERSION));
+        assertTrue(!FrameCapture.isIrisProfilerEnabled(true, "1.11.7+mc26.3"));
+        assertTrue(!FrameCapture.isIrisProfilerEnabled(true, null));
+        assertTrue(!FrameCapture.isIrisProfilerEnabled(true, ""));
+    }
 }

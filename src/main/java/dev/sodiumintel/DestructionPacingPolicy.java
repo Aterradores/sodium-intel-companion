@@ -55,6 +55,8 @@ public final class DestructionPacingPolicy {
 
         public void enqueue(T item, long bytes) {
             long safeBytes = Math.max(0L, bytes);
+            if (safeBytes > Long.MAX_VALUE - pendingBytes)
+                throw new IllegalArgumentException("pending byte overflow");
             pending.addLast(new Entry<>(item, safeBytes));
             pendingBytes += safeBytes;
         }
@@ -75,7 +77,7 @@ public final class DestructionPacingPolicy {
             while (!pending.isEmpty()) {
                 Entry<T> next = pending.peekFirst();
                 if (destroyedCount >= 1 && (destroyedCount >= effectiveMaxCount
-                        || destroyedBytes + next.bytes() > frameByteBudget)) {
+                        || destroyedBytes > frameByteBudget || next.bytes() > frameByteBudget - destroyedBytes)) {
                     break;
                 }
                 popAndDestroy(destroyer);
@@ -150,7 +152,7 @@ public final class DestructionPacingPolicy {
          * If previous queued + executing logical bytes exceed the soft threshold, the caller waits;
          * interruption stops admission and preserves its interrupted status. No maximum batch size.
          */
-        /** Identities were already transferred to this worker and must not be destroyed by the caller. */
+        /** Identities already admitted or reserved by another submitter. Never destroy from this caller. */
         public static final class AlreadyOwnedException extends IllegalArgumentException {
             private final List<?> identities;
             private AlreadyOwnedException(List<?> identities) {
@@ -187,24 +189,19 @@ public final class DestructionPacingPolicy {
             synchronized (lock) {
                 checkNotOwned(batch);
                 if (closed || failed) return false;
-                while (!closed && !failed && pendingBytesLocked() > softThresholdBytes) {
-                    // A callback cannot wait for its own in-flight destruction to finish.
+                // Reserve identities before releasing the monitor. Otherwise another producer can
+                // submit and finish destroying a shared item while this one is still asleep.
+                boolean waiting = pendingBytesLocked() > softThresholdBytes;
+                if (waiting) {
                     if (Thread.currentThread() == worker) return false;
-                    long start = System.nanoTime();
-                    waitCount++;
-                    try { lock.wait(); }
-                    catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        return false;
+                    for (Entry<T> entry : batch) owned.put(entry.item(), Boolean.TRUE);
+                    try {
+                        if (!awaitCapacity(softThresholdBytes)) return false;
                     } finally {
-                        long elapsed = Math.max(0L, System.nanoTime() - start);
-                        waitNanos = saturatedAdd(waitNanos, elapsed);
-                        maxWaitNanos = Math.max(maxWaitNanos, elapsed);
+                        // The lock remains held through the actual transfer.
+                        for (Entry<T> entry : batch) owned.remove(entry.item());
                     }
                 }
-                if (closed || failed) return false;
-                // A waiting submit may race another producer accepting the same resource.
-                checkNotOwned(batch);
                 long newTotal;
                 try { newTotal = Math.addExact(pendingBytesLocked(), incoming); }
                 catch (ArithmeticException e) { throw new IllegalArgumentException("pending byte overflow", e); }
@@ -223,6 +220,24 @@ public final class DestructionPacingPolicy {
                 lock.notifyAll();
                 return true;
             }
+        }
+
+        // Called with the monitor held. There is no time bound on a native destruction fallback.
+        private boolean awaitCapacity(long softThresholdBytes) {
+                while (!closed && !failed && pendingBytesLocked() > softThresholdBytes) {
+                    long start = System.nanoTime();
+                    waitCount++;
+                    try { lock.wait(); }
+                    catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return false;
+                    } finally {
+                        long elapsed = Math.max(0L, System.nanoTime() - start);
+                        waitNanos = saturatedAdd(waitNanos, elapsed);
+                        maxWaitNanos = Math.max(maxWaitNanos, elapsed);
+                    }
+                }
+                return !closed && !failed;
         }
 
         public void drainAndWait() {

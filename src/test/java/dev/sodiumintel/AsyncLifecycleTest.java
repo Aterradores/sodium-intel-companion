@@ -8,6 +8,41 @@ import java.util.concurrent.atomic.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AsyncLifecycleTest {
+    @Test @Timeout(15)
+    void blockedSubmitterReservesIdentityAndInterruptReleasesIt() throws Exception {
+        Object first = new Object(), candidate = new Object();
+        var entered = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        var seen = Collections.synchronizedList(new ArrayList<Object>());
+        var worker = new DestructionPacingPolicy.AsyncBufferDestroyer<Object>(item -> {
+            entered.countDown();
+            await(resume);
+            seen.add(item);
+        }, null, "reservation");
+        var waiting = new FutureTask<>(() -> worker.submitBatch(List.of(candidate), new long[]{1}, 1));
+        var producer = new Thread(waiting);
+        try {
+            assertTrue(worker.submitBatch(List.of(first), new long[]{2}, 1));
+            await(entered);
+            producer.start();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (worker.snapshot().waitCount() == 0 && System.nanoTime() - deadline < 0)
+                Thread.sleep(1);
+            assertTrue(worker.snapshot().waitCount() > 0);
+            assertThrows(DestructionPacingPolicy.AsyncBufferDestroyer.AlreadyOwnedException.class,
+                    () -> worker.submitBatch(List.of(candidate), new long[]{1}, 10));
+            assertEquals(1, worker.pendingCount());
+            producer.interrupt();
+            assertFalse(waiting.get(5, TimeUnit.SECONDS));
+            assertTrue(worker.submitBatch(List.of(candidate), new long[]{1}, 10));
+        } finally {
+            resume.countDown();
+            worker.close();
+            producer.join(1000);
+        }
+        assertEquals(List.of(first, candidate), seen);
+    }
+
     private static void await(CountDownLatch latch) {
         try { if (!latch.await(10, TimeUnit.SECONDS)) throw new AssertionError("latch timeout"); }
         catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new AssertionError(e); }

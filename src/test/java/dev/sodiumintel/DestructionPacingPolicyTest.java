@@ -22,6 +22,18 @@ class DestructionPacingPolicyTest {
     private static final long MIB = 1024L * 1024L;
 
     @Test
+    void byteOverflowIsRejectedBeforeMutatingFifo() {
+        var queue = new PacedBufferQueue<String>();
+        queue.enqueue("first", Long.MAX_VALUE);
+        assertThrows(IllegalArgumentException.class, () -> queue.enqueue("overflow", 1));
+        assertEquals(Long.MAX_VALUE, queue.pendingBytes());
+        assertEquals(1, queue.pendingCount());
+        List<String> seen = new ArrayList<>();
+        assertEquals(1, queue.drainAll(seen::add));
+        assertEquals(List.of("first"), seen);
+    }
+
+    @Test
     void onlyPacesLargeBuffersAndCapsByWindowsWddmProfile() {
         assertFalse(DestructionPacingPolicy.shouldPaceBuffer(64 * 1024L));
         assertFalse(DestructionPacingPolicy.shouldPaceBuffer(MIB - 1));

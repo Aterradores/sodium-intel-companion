@@ -4,6 +4,8 @@ package dev.sodiumintel;
 public interface DestructionQueueControl {
     void sodiumIntel$drainOnUnload();
 
+    boolean sodiumIntel$drainPendingAsync();
+
     long sodiumIntel$pendingDeferredBytes();
 
     DestructionPacingPolicy.AsyncBufferDestroyer.Snapshot sodiumIntel$snapshot();

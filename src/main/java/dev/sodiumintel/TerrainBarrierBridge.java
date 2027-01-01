@@ -14,7 +14,7 @@ public final class TerrainBarrierBridge {
     private static long flushesBatched;
     private static long primaryCopies;
     private static long secondaryCopiesCoalesced;
-    private static long multiRegionCopyCalls;
+    private static long multiRegionCopyCalls, inputRegions, emittedRegions;
     private static long intermediateBarriersSuppressed;
     private static long scopedBarriersEmitted;
     private static long fallbackBarriersEmitted;
@@ -48,9 +48,11 @@ public final class TerrainBarrierBridge {
         intermediateBarriersSuppressed++;
     }
 
-    public static void noteMultiRegionCopyCall() {
+    public static void noteMultiRegionCopyCall(int input, int output) {
         if (!UniformBindingDiagnostics.ENABLED) return;
         multiRegionCopyCalls++;
+        inputRegions += input;
+        emittedRegions += output;
     }
 
     public static void noteOverlapBarrier() {
@@ -71,8 +73,8 @@ public final class TerrainBarrierBridge {
     public static void logDiagnostics() {
         if (!UniformBindingDiagnostics.ENABLED) return;
         IntelCompanion.LOGGER.info(
-                "SODIUMINTEL_BARRIER_DIAG flushes={} primary_copies={} secondary_coalesced={} multi_region_calls={} intermediate_suppressed={} scoped_barriers={} fallback_barriers={} overlap_barriers={}",
+                "SODIUMINTEL_BARRIER_DIAG flushes={} primary_copies={} secondary_coalesced={} multi_region_calls={} intermediate_suppressed={} scoped_barriers={} fallback_barriers={} overlap_barriers={} input_regions={} emitted_regions={}",
                 flushesBatched, primaryCopies, secondaryCopiesCoalesced, multiRegionCopyCalls,
-                intermediateBarriersSuppressed, scopedBarriersEmitted, fallbackBarriersEmitted, overlapBarriersEmitted);
+                intermediateBarriersSuppressed, scopedBarriersEmitted, fallbackBarriersEmitted, overlapBarriersEmitted, inputRegions, emittedRegions);
     }
 }

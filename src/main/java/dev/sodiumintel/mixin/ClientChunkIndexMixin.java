@@ -5,6 +5,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import dev.sodiumintel.ChunkIndexMath;
 import dev.sodiumintel.CpuAudit;
 import dev.sodiumintel.IntelHardware;
+import static dev.sodiumintel.DriverPlan.Feature.CHUNK_INDEX;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -22,7 +23,7 @@ abstract class ClientChunkIndexMixin {
 
     @Inject(method = "<init>", at = @At("RETURN"), require = 0)
     private void sodiumIntel$prepareIndex(CallbackInfo ci) {
-        if (IntelHardware.cachedIntelVulkan()) sodiumIntel$reciprocal = ChunkIndexMath.multiplier(viewRange);
+        if (IntelHardware.cachedIntelVulkan(CHUNK_INDEX)) sodiumIntel$reciprocal = ChunkIndexMath.multiplier(viewRange);
     }
 
     @WrapOperation(method = "getIndex(II)I", at = @At(value = "INVOKE",

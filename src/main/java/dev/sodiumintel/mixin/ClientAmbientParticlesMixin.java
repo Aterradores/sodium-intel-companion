@@ -5,6 +5,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import dev.sodiumintel.AmbientParticlePlan;
 import dev.sodiumintel.CpuAudit;
 import dev.sodiumintel.IntelHardware;
+import static dev.sodiumintel.DriverPlan.Feature.AMBIENT_PLAN;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.attribute.EnvironmentAttribute;
@@ -28,7 +29,7 @@ abstract class ClientAmbientParticlesMixin {
     @Inject(method = "animateTick(III)V", at = @At("HEAD"), require = 0)
     private void sodiumIntel$prepareAmbient(int x, int y, int z, CallbackInfo ci) {
         var system = environmentAttributes();
-        if (!IntelHardware.cachedIntelVulkan() || system == null || system.getClass() != EnvironmentAttributeSystem.class
+        if (!IntelHardware.cachedIntelVulkan(AMBIENT_PLAN) || system == null || system.getClass() != EnvironmentAttributeSystem.class
                 || !(system instanceof AmbientSystemAccess access)) {
             sodiumIntel$ambientSystem = null;
             sodiumIntel$ambientSampler = null;

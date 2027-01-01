@@ -4,6 +4,7 @@ import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import dev.sodiumintel.CpuAudit;
 import dev.sodiumintel.IntelHardware;
+import static dev.sodiumintel.DriverPlan.Feature.IRIS_VIEWS;
 import io.github.douira.glsl_transformer.ast.node.type.qualifier.LayoutQualifier;
 import io.github.douira.glsl_transformer.ast.node.type.qualifier.NamedLayoutQualifierPart;
 import io.github.douira.glsl_transformer.ast.node.type.qualifier.StorageQualifier;
@@ -19,7 +20,7 @@ abstract class IrisQualifierMixin {
     @WrapMethod(method = "layout", require = 0)
     private static NamedLayoutQualifierPart sodiumIntel$layout(TypeQualifier qualifier, String name,
             Operation<NamedLayoutQualifierPart> original) {
-        if (!IntelHardware.cachedIntelVulkan()) return original.call(qualifier, name);
+        if (!IntelHardware.cachedIntelVulkan(IRIS_VIEWS)) return original.call(qualifier, name);
         NamedLayoutQualifierPart match = null;
         if (qualifier != null) {
             var parts = qualifier.getParts();
@@ -45,7 +46,7 @@ abstract class IrisQualifierMixin {
     @WrapMethod(method = "hasStorage", require = 0)
     private static boolean sodiumIntel$storage(TypeQualifier qualifier, StorageQualifier.StorageType type,
             Operation<Boolean> original) {
-        if (!IntelHardware.cachedIntelVulkan()) return original.call(qualifier, type);
+        if (!IntelHardware.cachedIntelVulkan(IRIS_VIEWS)) return original.call(qualifier, type);
         boolean found = false;
         if (qualifier != null) {
             var parts = qualifier.getParts();

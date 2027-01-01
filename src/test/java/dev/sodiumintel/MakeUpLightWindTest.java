@@ -141,6 +141,28 @@ class MakeUpLightWindTest {
                             assertEquals(result, MakeUpLightWind.optimize(source, true, true))));
                 }
                 switch (stage) {
+                    case LOW -> {
+                        assertTrue(result.contains("mat4 siClipMatrix = "));
+                        assertTrue(result.contains("gl_Position = siClipMatrix * "));
+                        assertTrue(result.contains("vec4 waveOffsetClip = siClipMatrix * "));
+                        assertFalse(result.contains("else if (iris_Entity.x == 10018.0f)"));
+                        assertTrue(result.contains("if (!siLeaves)"));
+                        assertTrue(result.indexOf("if (isFoliageEntity) {") < result.indexOf("vec4 viewPosition = "));
+                        assertFalse(result.contains("zenithSkyColor = rgbToXyz("));
+                        assertTrue(result.contains("if (handDistance != 0.0f)"));
+                        assertEquals(wave(source), wave(result));
+                    }
+                    case LOW_CUTOUT, LOW_SOLID -> {
+                        String main = result.substring(result.lastIndexOf("void main()"));
+                        assertTrue(main.contains("bool siSingleFog = textureQueryLevels("));
+                        assertTrue(main.contains("textureLod(sampler2D(iris_heap_sampler2D[gaux4], iris_heapSamplers[2u])"));
+                        if (stage == Stage.LOW_CUTOUT) {
+                            assertTrue(main.contains("if (siSingleFog && !(clamp(blockColor.a, 0.0f, 1.0f) > iris_draw_iris_currentAlphaTest))"));
+                            assertTrue(main.indexOf("discard;") < main.indexOf("vec3 realLight ="));
+                        } else {
+                            assertFalse(main.contains("discard;"));
+                        }
+                    }
                     case FOLIAGE -> {
                         assertTrue(result.contains("if (weight != 0.0f)"));
                         assertTrue(result.contains("bool isFoliageEntity = (siLeaves || "));
@@ -157,19 +179,40 @@ class MakeUpLightWindTest {
                         for (String name : List.of("shadowtex0", "shadowtex1", "shadowColor0")) {
                             assertTrue(source.contains("const bool " + name + "Mipmap = false;"));
                         }
-                        assertEquals(12, mentions(result, "textureLod("));
+                        assertEquals(13, mentions(result, "textureLod("));
+                        assertTrue(result.contains("vec2 siSinCos = vec2(cos(dither), sin(dither));"));
                         assertTrue(result.contains("directLightStrength != 0.0f || material != 0.0f"));
                         assertTrue(result.contains("astroAlignment <= 0.5f && glossPower > 0.0f"));
                         String main = result.substring(result.lastIndexOf("void main()"));
                         assertTrue(main.indexOf("float material =") < main.indexOf("get_colored_shadow("));
+                        assertTrue(main.indexOf("shiftedDither13(") > main.indexOf("directLightStrength != 0.0f || material != 0.0f"));
                         if (stage == Stage.CUTOUT) {
                             assertTrue(main.contains("clamp(blockColor.a, 0.0f, 1.0f) > iris_draw_iris_currentAlphaTest"));
                             assertEquals(1, mentions(main, "discard;"));
                             assertTrue(main.lastIndexOf("texture(") < main.indexOf("discard;"));
                             assertTrue(main.indexOf("discard;") < main.indexOf("get_colored_shadow("));
+                            assertTrue(main.indexOf("discard;") < main.indexOf("gaux4"));
                         } else {
                             assertFalse(main.contains("discard;"));
                         }
+                    }
+                    case SHADOW_VERT -> {
+                        String body = result.substring(result.indexOf("void iris_depthMain()"));
+                        assertFalse(body.contains("shadowModelViewInverse"));
+                        assertFalse(body.contains("shadowProjectionInverse"));
+                        assertTrue(body.contains("gl_Position = vec4(2.0f, 2.0f, 2.0f, 1.0f);"));
+                        assertTrue(body.contains("gl_Position = (iris_toMinusOneToOne(u_ProjectionMatrix) * u_ModelViewMatrix) * getVertexPosition();"));
+                    }
+                    case SHADOW_CUTOUT -> {
+                        assertFalse(result.contains("is_water > 0.98f"));
+                        assertFalse(result.contains("is_noshadow > 0.98f"));
+                        assertEquals(1, mentions(result, "discard;"));
+                        assertTrue(result.indexOf("discard;") < result.indexOf("iris_FragData0 = blockColor;"));
+                    }
+                    case SHADOW_SOLID -> {
+                        assertFalse(result.contains("is_water > 0.98f"));
+                        assertFalse(result.contains("is_noshadow > 0.98f"));
+                        assertFalse(result.contains("discard;"));
                     }
                     case SUN_RAYS -> {
                         assertTrue(result.contains("textureQueryLevels("));
@@ -182,10 +225,21 @@ class MakeUpLightWindTest {
             }
         }
         jobs.forEach(CompletableFuture::join);
-        assertEquals(4, counts.get(Stage.FOLIAGE));
-        assertEquals(1, counts.get(Stage.CUTOUT));
-        assertEquals(1, counts.get(Stage.SOLID));
-        assertEquals(1, counts.get(Stage.SUN_RAYS));
+        if (counts.containsKey(Stage.LOW)) {
+            assertEquals(2, counts.get(Stage.LOW));
+            if (counts.containsKey(Stage.LOW_CUTOUT)) {
+                assertEquals(1, counts.get(Stage.LOW_CUTOUT));
+                assertEquals(1, counts.get(Stage.LOW_SOLID));
+            }
+        } else {
+            assertEquals(4, counts.get(Stage.FOLIAGE));
+            assertEquals(1, counts.get(Stage.CUTOUT));
+            assertEquals(1, counts.get(Stage.SOLID));
+            assertEquals(1, counts.get(Stage.SUN_RAYS));
+            assertEquals(1, counts.get(Stage.SHADOW_VERT));
+            assertEquals(1, counts.get(Stage.SHADOW_CUTOUT));
+            assertEquals(1, counts.get(Stage.SHADOW_SOLID));
+        }
     }
 
     private static int mentions(String input, String needle) {

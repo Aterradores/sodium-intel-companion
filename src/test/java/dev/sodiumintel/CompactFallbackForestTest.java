@@ -98,14 +98,7 @@ class CompactFallbackForestTest {
 
     @Test
     void traversalDelegatesToSodiumWithSameOrderAndCoverage() {
-        var view = new Viewport(new Frustum() {
-            @Override public boolean testAab(float a, float b, float c, float d, float e, float f) { return true; }
-            @Override public int intersectAab(float a, float b, float c, float d, float e, float f) {
-                return org.joml.FrustumIntersection.INSIDE;
-            }
-            @Override public boolean testSection(float a, float b, float c) { return true; }
-            @Override public boolean testSectionExpanded(float a, float b, float c, float d) { return true; }
-        }, new org.joml.Vector3d((X + 9) * 16 + .25, (Y + 9) * 16 + .5, (Z + 9) * 16 + .75));
+        var view = testView();
         for (boolean spherical : new boolean[]{false, true}) {
             var nativeTree = new TraversableBiForest(X, Y, Z, 128);
             var compact = new CompactFallbackForest(X, Y, Z, 128);
@@ -125,6 +118,186 @@ class CompactFallbackForestTest {
             assertFalse(expected.isEmpty());
             assertEquals(expected, actual);
             compareCube(nativeTree, compact);
+        }
+    }
+
+    private static Viewport testView() {
+        return new Viewport(new Frustum() {
+            @Override public boolean testAab(float a, float b, float c, float d, float e, float f) { return true; }
+            @Override public int intersectAab(float a, float b, float c, float d, float e, float f) {
+                return org.joml.FrustumIntersection.INSIDE;
+            }
+            @Override public boolean testSection(float a, float b, float c) { return true; }
+            @Override public boolean testSectionExpanded(float a, float b, float c, float d) { return true; }
+        }, new org.joml.Vector3d((X + 9) * 16 + .25, (Y + 9) * 16 + .5, (Z + 9) * 16 + .75));
+    }
+
+    private static java.util.List<String> visited(
+            net.caffeinemc.mods.sodium.client.render.chunk.tree.TraversableForest<TraversableTree> forest,
+            Viewport view, float distance, boolean spherical) {
+        var result = new java.util.ArrayList<String>();
+        forest.traverse((x, y, z) -> result.add(x + "/" + y + "/" + z), view, distance, spherical);
+        return result;
+    }
+
+    @Test
+    void reusedTraversalMatchesNativeAfterCameraMovesEmptyFramesAndPatches() {
+        var random = new Random(621);
+        var view = testView();
+        for (int frame = 0; frame < 120; ++frame) {
+            int x = X + (frame / 12) % 3, z = Z - (frame / 27) % 2;
+            float buildDistance = frame % 5 == 0 ? 96 : 128;
+            var compact = new CompactFallbackForest(x, Y, z, buildDistance, true);
+            var original = new TraversableBiForest(x, Y, z, buildDistance);
+            int count = frame % 7 == 0 ? 0 : random.nextInt(5, 300);
+            for (int i = 0; i < count; ++i) {
+                int px = x + random.nextInt(compact.side);
+                int py = Y + random.nextInt(64);
+                int pz = z + random.nextInt(compact.side);
+                original.add(px, py, pz);
+                compact.add(px, py, pz);
+            }
+            original.prepareForTraversal();
+            compact.prepareForTraversal();
+            for (boolean spherical : new boolean[]{false, true}) {
+                float distance = spherical ? 76 : 128;
+                var expected = visited(original, view, distance, spherical);
+                assertEquals(expected, visited(compact, view, distance, spherical), "frame " + frame);
+                if (count == 0) assertTrue(expected.isEmpty());
+            }
+            if (frame % 3 == 0) {
+                assertEquals(original.addPatch(X+7, Y+9, Z+7), compact.addPatch(X+7, Y+9, Z+7));
+                assertEquals(visited(original, view, 130, true), visited(compact, view, 130, true));
+            }
+        }
+    }
+
+    @Test
+    void equalWorldColumnsCanBeRevisitedButAnyBitOrOriginChangeTakesEffect() {
+        var view = testView();
+        for (int shift : new int[]{0, 1, -1, 0}) {
+            int x = X + shift;
+            for (int marker : new int[]{0, 0, 1, 1, 2, 1, 0}) {
+                var forest = new CompactFallbackForest(x, Y, Z, 128, true);
+                var nativeTree = new TraversableBiForest(x, Y, Z, 128);
+                for (int dx = 2; dx < 17; ++dx) {
+                    forest.add(x + dx, Y + 9, Z + 9);
+                    nativeTree.add(x + dx, Y + 9, Z + 9);
+                }
+                if (marker > 0) {
+                    forest.add(x + 16, Y + 9 + marker, Z + 9);
+                    nativeTree.add(x + 16, Y + 9 + marker, Z + 9);
+                }
+                forest.prepareForTraversal();
+                nativeTree.prepareForTraversal();
+                for (boolean sphere : new boolean[]{true,false}) {
+                    var expected = visited(nativeTree, view, 128, sphere);
+                    assertFalse(expected.isEmpty());
+                    assertEquals(expected, visited(forest, view, 128, sphere));
+                }
+                // Expanding this snapshot cannot contaminate the next one.
+                forest.addPatch(x + 8, Y + 9, Z + 7);
+                nativeTree.addPatch(x + 8, Y + 9, Z + 7);
+                assertEquals(visited(nativeTree, view, 128, false), visited(forest, view, 128, false));
+            }
+        }
+    }
+
+    @Test
+    void incrementalHierarchyMatchesEveryNativeWordOnDenseSparseAndEmptyTransitions() {
+        var random = new Random(620363);
+        var start = new CompactFallbackForest(X, Y, Z, 96, true);
+        var scratch = new TraversalScratch(start);
+        for (int distance : new int[]{96, 128, 288, 0, 88, 280, 96}) {
+            for (int frame = 0; frame < 56; ++frame) {
+                var current = new CompactFallbackForest(X, Y, Z, distance, true);
+                if (frame % 14 == 1 || frame % 14 == 2) {
+                    for (int x = 0; x < current.side; x++) for (int z = 0; z < current.side; z++) {
+                        for (int y = 0; y < 64; y++) current.add(X + x, Y + y, Z + z);
+                    }
+                } else if (frame % 14 != 0) {
+                    int count = random.nextInt(1, current.columns.length * 2);
+                    for (int j = 0; j < count; j++) {
+                        current.add(X + random.nextInt(current.side), Y + random.nextInt(64),
+                                Z + random.nextInt(current.side));
+                    }
+                    current.add(X + current.side - 1, Y + 63, Z + current.side - 1);
+                }
+                current.prepareForTraversal();
+                scratch.update(current);
+                scratch.update(current);
+                assertTrue(scratch.matchesNative(current), "frame " + frame + " at " + distance);
+            }
+        }
+    }
+
+    @Test
+    void lastRemovalClearsEverySummaryBitEvenAcrossNonzeroWords() {
+        var first = new CompactFallbackForest(X, Y, Z, 288, true);
+        var scratch = new TraversalScratch(first);
+        int[] edge = {0,3,4,15,16,31,32,38};
+        for (int x : edge) for (int z : edge) {
+            for (int count : new int[]{0,1,2,3,4,3,2,1,0}) {
+                var current = new CompactFallbackForest(X, Y, Z, 288, true);
+                int[] heights = {63,62,59,0};
+                for (int i = 0; i < count; ++i) current.add(X+x, Y+heights[i], Z+z);
+                current.prepareForTraversal();
+                scratch.update(current);
+                assertTrue(scratch.matchesNative(current));
+                if (count == 0) assertEquals(0, scratch.treeDoubleReduced);
+            }
+        }
+    }
+
+    @Test
+    void nestedAndFailedVisitsLeaveNoBorrowedState() {
+        var view = testView();
+        var outer = new CompactFallbackForest(X, Y, Z, 128, true);
+        var nested = new CompactFallbackForest(X, Y, Z, 128, true);
+        var reference = new TraversableBiForest(X, Y, Z, 128);
+        for (int dx = 4; dx < 14; dx++) {
+            outer.add(X+dx, Y+9, Z+8);
+            reference.add(X+dx, Y+9, Z+8);
+        }
+        nested.add(X+9, Y+9, Z+10);
+        outer.prepareForTraversal();
+        reference.prepareForTraversal();
+        nested.prepareForTraversal();
+        var expected = visited(reference, view, 128, false);
+        var expectedInner = visited(nested, view, 128, false);
+        assertEquals(1, expectedInner.size());
+        assertTrue(expected.size() > 1);
+        var collected = new java.util.ArrayList<String>();
+        outer.traverse((x, y, z) -> {
+            collected.add(x + "/" + y + "/" + z);
+            assertEquals(expectedInner, visited(nested, view, 128, false));
+        }, view, 128, false);
+        assertEquals(expected, collected);
+        assertThrows(IllegalStateException.class, () -> outer.traverse((x, y, z) -> {
+            throw new IllegalStateException("visitor failed");
+        }, view, 128, false));
+        assertEquals(expectedInner, visited(nested, view, 128, false));
+        assertEquals(expected, visited(outer, view, 128, false));
+    }
+
+    @Test
+    void concurrentReadersHaveIndependentScratchTrees() throws Exception {
+        var compact = new CompactFallbackForest(X, Y, Z, 128, true);
+        var original = new TraversableBiForest(X, Y, Z, 128);
+        for (int dx = 2; dx <= 16; dx++) for (int dz = 2; dz <= 16; dz++) {
+            compact.add(X+dx, Y+9, Z+dz);
+            original.add(X+dx, Y+9, Z+dz);
+        }
+        compact.prepareForTraversal();
+        original.prepareForTraversal();
+        var expected = visited(original, testView(), 128, false);
+        try (var executor = java.util.concurrent.Executors.newFixedThreadPool(4)) {
+            var tasks = new java.util.ArrayList<java.util.concurrent.Future<?>>();
+            for (int i=0; i<4; ++i) tasks.add(executor.submit(() -> {
+                var view = testView();
+                for (int j=0; j<24; ++j) assertEquals(expected, visited(compact, view, 128, false));
+            }));
+            for (var task : tasks) task.get();
         }
     }
 

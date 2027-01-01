@@ -1,0 +1,6 @@
+{
+  "required": true,
+  "package": "dev.sodiumintel.test.mixin",
+  "client": ["BenchmarkClientMixin", "BenchmarkCameraMixin", "BenchmarkWaitMixin", "BenchmarkPassMixin", "BenchmarkFramesMixin", "BenchmarkLimitMixin", "BenchmarkTickMixin"],
+  "injectors": { "defaultRequire": 1 }
+}

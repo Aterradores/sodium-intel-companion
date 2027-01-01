@@ -9,8 +9,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(DebugScreenOverlay.class)
 abstract class FrameMetricsMixin {
-    @Inject(method = "logFrameDuration", at = @At("RETURN"))
+    @Inject(method = "logFrameDuration(J)V", at = @At("RETURN"))
     private void sodiumIntel$recordFrame(long duration, CallbackInfo callback) {
+        if (dev.sodiumintel.GpuCapture.ENABLED) dev.sodiumintel.GpuCapture.frame(duration);
         FrameCapture.endFrame(duration);
     }
 }

@@ -5,6 +5,7 @@ run/
 *.jfr
 *.jar
 !gradle/wrapper/gradle-wrapper.jar
+!libs/java-runtime-companion-0.5.0+mc26.3-api.jar
 .idea/
 .vscode/
 *.iml

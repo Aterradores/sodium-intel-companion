@@ -10,6 +10,12 @@ public final class ArenaPoolPolicy {
     public static final long MAX_POOL_BYTES_UMA = 128L * 1024L * 1024L;
     public static final long MAX_POOL_BYTES_DISCRETE = 256L * 1024L * 1024L;
     private static final int[] NO_EVICTIONS = new int[0];
+    private static final ReleasePlan REJECTED = new ReleasePlan(-1, NO_EVICTIONS, true);
+    private static final ReleasePlan[] EMPTY_SLOT = new ReleasePlan[8];
+    static {
+        // A zero-length array exposes no mutable elements. Never share plans with actual evictions.
+        for (int i = 0; i < EMPTY_SLOT.length; i++) EMPTY_SLOT[i] = new ReleasePlan(i, NO_EVICTIONS, false);
+    }
 
     private ArenaPoolPolicy() {
     }
@@ -35,50 +41,44 @@ public final class ArenaPoolPolicy {
      */
     public static ReleasePlan planRelease(long[] slotSizes, long[] slotStamps, long incomingSize, long maxPoolBytes) {
         if (slotSizes == null || slotStamps == null || slotSizes.length == 0 || slotSizes.length != slotStamps.length) {
-            return new ReleasePlan(-1, NO_EVICTIONS, true);
+            return REJECTED;
         }
         if (maxPoolBytes <= 0L || incomingSize <= 0L || incomingSize > maxPoolBytes) {
-            return new ReleasePlan(-1, NO_EVICTIONS, true);
+            return REJECTED;
         }
 
         int capacity = slotSizes.length;
-        long[] sizes = Arrays.copyOf(slotSizes, capacity);
-        long[] stamps = Arrays.copyOf(slotStamps, capacity);
         long totalBytes = 0L;
+        int targetSlot = -1;
         for (int i = 0; i < capacity; i++) {
-            if (sizes[i] > 0L) {
+            long size = slotSizes[i];
+            if (size > 0L) {
                 // A malformed snapshot must not wrap the total and admit another buffer.
-                if (sizes[i] > Long.MAX_VALUE - totalBytes) return new ReleasePlan(-1, NO_EVICTIONS, true);
-                totalBytes += sizes[i];
-            } else {
-                sizes[i] = 0L;
-                stamps[i] = 0L;
+                if (size > Long.MAX_VALUE - totalBytes) return REJECTED;
+                totalBytes += size;
+            } else if (targetSlot < 0) {
+                targetSlot = i;
             }
         }
+        if (targetSlot >= 0 && totalBytes <= maxPoolBytes - incomingSize) {
+            return targetSlot < EMPTY_SLOT.length ? EMPTY_SLOT[targetSlot]
+                    : new ReleasePlan(targetSlot, NO_EVICTIONS, false);
+        }
 
+        // Only the size snapshot changes. A non-positive slot never participates in stamp comparisons.
+        long[] sizes = Arrays.copyOf(slotSizes, capacity);
         int[] evicted = new int[capacity];
         int evictedCount = 0;
 
-        int targetSlot;
-        while ((targetSlot = findFirstEmpty(sizes)) < 0 || totalBytes > maxPoolBytes - incomingSize) {
-            int victim = chooseVictim(sizes, stamps);
-            if (victim < 0) {
-                return new ReleasePlan(-1, NO_EVICTIONS, true);
-            }
+        do {
+            int victim = chooseVictim(sizes, slotStamps);
+            if (victim < 0) return REJECTED;
             evicted[evictedCount++] = victim;
             totalBytes -= sizes[victim];
             sizes[victim] = 0L;
-            stamps[victim] = 0L;
-        }
-
-        return new ReleasePlan(targetSlot, evictedCount == 0 ? NO_EVICTIONS : Arrays.copyOf(evicted, evictedCount), false);
-    }
-
-    private static int findFirstEmpty(long[] sizes) {
-        for (int i = 0; i < sizes.length; i++) {
-            if (sizes[i] <= 0L) return i;
-        }
-        return -1;
+            if (targetSlot < 0 || victim < targetSlot) targetSlot = victim;
+        } while (totalBytes > maxPoolBytes - incomingSize);
+        return new ReleasePlan(targetSlot, evictedCount == capacity ? evicted : Arrays.copyOf(evicted, evictedCount), false);
     }
 
     private static int chooseVictim(long[] sizes, long[] stamps) {

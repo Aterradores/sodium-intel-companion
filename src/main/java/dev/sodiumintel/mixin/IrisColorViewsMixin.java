@@ -4,6 +4,7 @@ import com.mojang.renderpearl.api.textures.GpuTextureView;
 import dev.sodiumintel.AttachmentViews;
 import dev.sodiumintel.CpuAudit;
 import dev.sodiumintel.IntelHardware;
+import static dev.sodiumintel.DriverPlan.Feature.IRIS_VIEWS;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -27,7 +28,7 @@ abstract class IrisColorViewsMixin {
             at = @At(value = "INVOKE", shift = At.Shift.AFTER,
                     target = "Lnet/irisshaders/iris/targets/RenderFramebuffer;checkValid()V"))
     private void sodiumIntel$colorSnapshot(CallbackInfoReturnable<List<GpuTextureView>> cir) {
-        if (!IntelHardware.cachedIntelVulkan()) return;
+        if (!IntelHardware.cachedIntelVulkan(IRIS_VIEWS)) return;
         var result = AttachmentViews.snapshot(drawBuffers, attachments);
         if (CpuAudit.ENABLED) CpuAudit.colorSnapshot(result.size());
         cir.setReturnValue(result);

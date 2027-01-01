@@ -9,6 +9,7 @@
   "environment": "client",
   "entrypoints": {
     "client": ["dev.sodiumintel.IntelCompanion"],
+    "java-runtime-companion:spi": ["dev.sodiumintel.runtime.RuntimePressureBridge"],
     "sodium:config_api_user": ["dev.sodiumintel.IntelVideoOptions"]
   },
   "mixins": ["sodium-intel.mixins.json"],

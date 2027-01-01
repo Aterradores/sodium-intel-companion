@@ -5,38 +5,28 @@ import net.caffeinemc.mods.sodium.client.render.chunk.tree.Forest;
 import net.caffeinemc.mods.sodium.client.render.chunk.tree.TraversableBiForest;
 import net.caffeinemc.mods.sodium.client.render.chunk.tree.TraversableForest;
 import net.caffeinemc.mods.sodium.client.render.chunk.tree.TraversableTree;
-import net.caffeinemc.mods.sodium.client.render.chunk.tree.Tree;
 import net.caffeinemc.mods.sodium.client.render.viewport.Viewport;
 
 /**
- * Visibility snapshot for Sodium 0.9.4's FallbackVisibleChunkCollector only.
- * renderOutOfGraph traverses a different forest to build the ordered render list.
- * The common path here is append, prepare, then point queries. Each snapshot owns
- * its columns, even when the next frame has already started building another one.
+ * Visibility snapshot for the fallback collector and asynchronous cull results.
+ * Sodium can choose any of the latter for traversal, so we defer construction of its
+ * native hierarchy until a traversal, patch or out-of-footprint write needs it.
+ * Each snapshot owns its columns even while the next frame is being built.
  */
-public final class CompactFallbackForest implements TraversableForest<TraversableTree> {
-    private final int baseX, baseY, baseZ, side;
-    private final float distance;
-    private final long[] columns;
+public final class CompactFallbackForest extends SectionColumns implements TraversableForest<TraversableTree> {
+    private final boolean useScratch;
     private boolean prepared;
     private volatile TraversableBiForest delegate;
     private final TraversableBiForest reference;
 
-    public static boolean supports(float distance) {
-        return distance >= 0.0f && distance <= 288.0f;
+    public CompactFallbackForest(int x, int y, int z, float distance) {
+        this(x, y, z, distance, false);
     }
 
-    public CompactFallbackForest(int x, int y, int z, float distance) {
-        if (!supports(distance)) throw new IllegalArgumentException("Unsupported build distance");
-        this.baseX = x;
-        this.baseY = y;
-        this.baseZ = z;
-        this.distance = distance;
-        // AbstractSectionVisitor uses camera chunk - (ceil(distance/16) + 1).
-        this.side = 2 * (int) Math.ceil(distance / 16.0f) + 3;
-        this.columns = new long[side * side];
+    public CompactFallbackForest(int x, int y, int z, float distance, boolean useScratch) {
+        super(x, y, z, distance);
+        this.useScratch = useScratch;
         this.reference = CpuAudit.ENABLED ? new TraversableBiForest(x, y, z, distance) : null;
-        if (CpuAudit.ENABLED) CpuAudit.forestCreated();
     }
 
     @Override
@@ -46,12 +36,10 @@ public final class CompactFallbackForest implements TraversableForest<Traversabl
             nativeTree.add(x, y, z);
             return;
         }
-        int dx = x - baseX, dy = y - baseY, dz = z - baseZ;
-        if (prepared || (dx | dy | dz) < 0 || dx >= side || dz >= side || dy >= 64) {
+        if (prepared || !mark(x, y, z)) {
             expand().add(x, y, z);
             return;
         }
-        columns[dx * side + dz] |= 1L << dy;
         if (CpuAudit.ENABLED) reference.add(x, y, z);
     }
 
@@ -80,35 +68,18 @@ public final class CompactFallbackForest implements TraversableForest<Traversabl
     public int getPresence(int x, int y, int z) {
         var nativeTree = delegate;
         if (nativeTree != null) return nativeTree.getPresence(x, y, z);
-        int dx = x - baseX, dy = y - baseY, dz = z - baseZ;
-        // The three-state contract covers the entire native 64-cube. Before
-        // prepareForTraversal the native hierarchy has no visible entries.
-        int result;
-        if (Tree.isOutOfBounds(dx, dy, dz)) {
-            result = Tree.OUT_OF_BOUNDS;
-        } else if (!prepared || dx >= side || dz >= side || (columns[dx * side + dz] & (1L << dy)) == 0) {
-            result = Tree.NOT_PRESENT;
-        } else {
-            result = Tree.PRESENT;
-        }
+        // The native traversable hierarchy exposes no entries until preparation.
+        int result = presence(x, y, z, prepared);
         if (CpuAudit.ENABLED) return CpuAudit.checkPresence(result, reference.getPresence(x, y, z));
         return result;
     }
 
-    // Patches, custom add operations, secondary coverage and ordered traversal
-    // are uncommon here. Replay once and keep Sodium in charge from then on.
+    // Keep Sodium's native visitation order and patch behavior. Publish after replay.
     private synchronized TraversableBiForest expand() {
         if (delegate != null) return delegate;
         var full = new TraversableBiForest(baseX, baseY, baseZ, distance);
-        for (int i = 0; i < columns.length; i++) {
-            long bits = columns[i];
-            while (bits != 0) {
-                full.add(baseX + i / side, baseY + Long.numberOfTrailingZeros(bits), baseZ + i % side);
-                bits &= bits - 1;
-            }
-        }
+        replay(full);
         if (prepared) full.prepareForTraversal();
-        if (CpuAudit.ENABLED) CpuAudit.forestExpanded();
         delegate = full;
         return full;
     }
@@ -125,6 +96,10 @@ public final class CompactFallbackForest implements TraversableForest<Traversabl
 
     @Override
     public void traverse(CoordinateSectionVisitor visitor, Viewport viewport, float distance, boolean spherical) {
-        expand().traverse(visitor, viewport, distance, spherical);
+        if (useScratch && prepared && delegate == null) {
+            TraversalScratch.visit(this, visitor, viewport, distance, spherical);
+        } else {
+            expand().traverse(visitor, viewport, distance, spherical);
+        }
     }
 }

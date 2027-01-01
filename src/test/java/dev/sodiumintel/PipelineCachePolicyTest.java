@@ -134,6 +134,11 @@ class PipelineCachePolicyTest {
         assertFalse(PipelineCachePolicy.isValidVulkanHeader(badHeaderSize, key));
         assertFalse(PipelineCachePolicy.writeAtomic(cacheFile, key, badHeaderSize));
 
+        // Version 1 must have exactly 32 header bytes, even when 33 would fit in the payload.
+        byte[] extended = valid.clone();
+        ByteBuffer.wrap(extended).order(ByteOrder.LITTLE_ENDIAN).putInt(0, 33);
+        assertFalse(PipelineCachePolicy.writeAtomic(cacheFile, key, extended));
+
         // Bad headerSize (> payload.length)
         byte[] hugeHeaderSize = valid.clone();
         ByteBuffer.wrap(hugeHeaderSize).order(ByteOrder.LITTLE_ENDIAN).putInt(0, 999);

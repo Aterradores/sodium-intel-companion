@@ -13,6 +13,6 @@ abstract class ChunkBuildBuffersMixin {
     private int sodiumIntel$boundInitialScratchAllocation(int capacity) {
         // ChunkBuilder creates its worker and local contexts on the render thread, before
         // starting each worker. No device lookup or extra synchronization enters a worker job.
-        return MeshBufferPolicy.initialVertexCapacity(capacity, IntelCompanion.vulkanTransfers());
+        return MeshBufferPolicy.initialVertexCapacity(capacity, IntelCompanion.terrainMemory());
     }
 }

@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "name": "Sodium Intel Client Tests",
   "environment": "client",
+  "mixins": ["sodium-intel-test.mixins.json"],
   "entrypoints": {
     "fabric-client-gametest": ["dev.sodiumintel.test.IntelClientSmokeTest"]
   }

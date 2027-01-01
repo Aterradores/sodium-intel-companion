@@ -107,7 +107,9 @@ public final class TerrainBarrierPolicy {
 
     public static boolean rangesOverlap(long offsetA, long lengthA, long offsetB, long lengthB) {
         if (lengthA <= 0L || lengthB <= 0L) return false;
-        return offsetA < offsetB + lengthB && offsetB < offsetA + lengthA;
+        // Compare distances, not endpoints. Vulkan offsets are nonnegative.
+        return offsetA <= offsetB ? Long.compareUnsigned(offsetB - offsetA, lengthA) < 0
+                                  : Long.compareUnsigned(offsetA - offsetB, lengthB) < 0;
     }
 
     public record BarrierMasks(
@@ -118,12 +120,66 @@ public final class TerrainBarrierPolicy {
             boolean scoped) {
     }
 
+    public static final boolean JOIN_REGIONS = Boolean.getBoolean("sodiumintel.experimental.joinRegions");
+
+    // Only within one prevalidated vkCmdCopyBuffer call. Both address streams
+    // must be continuous. Do not change the upstream hazard ledger or split points.
+    public static int contiguousEnd(List<CopyRegion> regions, int first, int limit) {
+        CopyRegion previous = regions.get(first);
+        int end = first + 1;
+        if (!validRange(previous)) return end;
+        while (end < limit) {
+            CopyRegion next = regions.get(end);
+            if (!validRange(next) || previous.srcOffset + previous.size != next.srcOffset
+                    || previous.dstOffset + previous.size != next.dstOffset) break;
+            previous = next;
+            end++;
+        }
+        return end;
+    }
+
+    public static int contiguousEnd(long[] srcOffsets, long[] dstOffsets, long[] sizes, int first, int limit) {
+        long prevSrc = srcOffsets[first];
+        long prevDst = dstOffsets[first];
+        long prevSize = sizes[first];
+        int end = first + 1;
+        if (!validRange(prevSrc, prevDst, prevSize)) return end;
+        while (end < limit) {
+            long nextSrc = srcOffsets[end];
+            long nextDst = dstOffsets[end];
+            long nextSize = sizes[end];
+            if (!validRange(nextSrc, nextDst, nextSize)
+                    || prevSrc + prevSize != nextSrc
+                    || prevDst + prevSize != nextDst) break;
+            prevSrc = nextSrc;
+            prevDst = nextDst;
+            prevSize = nextSize;
+            end++;
+        }
+        return end;
+    }
+
+    private static boolean validRange(CopyRegion r) {
+        return validRange(r.srcOffset, r.dstOffset, r.size);
+    }
+
+    private static boolean validRange(long srcOffset, long dstOffset, long size) {
+        return size > 0 && srcOffset >= 0 && dstOffset >= 0
+                && Math.max(srcOffset, dstOffset) <= Long.MAX_VALUE - size;
+    }
+
     public record CopyRegion(long srcOffset, long dstOffset, long size) {
     }
 
     @FunctionalInterface
     public interface RegionEmitter {
         void emit(long srcBufferHandle, long dstBufferHandle, List<CopyRegion> regions, int fromIndex, int count);
+    }
+
+    @FunctionalInterface
+    public interface PrimitiveRegionEmitter {
+        void emit(long srcBufferHandle, long dstBufferHandle,
+                  long[] srcOffsets, long[] dstOffsets, long[] sizes, int fromIndex, int count);
     }
 
     @FunctionalInterface
@@ -142,8 +198,22 @@ public final class TerrainBarrierPolicy {
      * {@link #end} guarantees a single consolidated barrier even on early exit or exception.
      */
     public static final class CopyBatchSession {
-        private final List<CopyRegion> pendingRegions = new ArrayList<>();
-        private final List<DstRange> seenRanges = new ArrayList<>();
+        private static final int INITIAL_CAPACITY = 32;
+        static final int SHRINK_THRESHOLD = 2048;
+        static final int SHRINK_TARGET = 256;
+        private long[] pendingSrc = new long[INITIAL_CAPACITY];
+        private long[] pendingDst = new long[INITIAL_CAPACITY];
+        private long[] pendingSize = new long[INITIAL_CAPACITY];
+        private int pendingCount;
+        // The tail is inline. Adjacent writes to the same buffer are one exact interval
+        // for hazard detection, even if their sources are not adjacent. Never join GPU copies.
+        // Stored in flat primitive arrays for zero heap allocations and contiguous L1 scanning.
+        private long[] seenBuf = new long[INITIAL_CAPACITY];
+        private long[] seenOff = new long[INITIAL_CAPACITY];
+        private long[] seenLen = new long[INITIAL_CAPACITY];
+        private int seenCount;
+        private long tailBuffer, tailOffset, tailLength;
+        private long highWater;
         private int depth;
         private boolean hasPrimaryCopy;
         private int combinedDstUsage;
@@ -171,7 +241,7 @@ public final class TerrainBarrierPolicy {
             this.hasPrimaryCopy = true;
             this.combinedDstUsage |= dstUsage;
             this.copyCount++;
-            this.seenRanges.add(new DstRange(dstBufferHandle, dstOffset, length));
+            remember(dstBufferHandle, dstOffset, length);
         }
 
         public boolean enqueueSecondaryCopy(
@@ -183,6 +253,19 @@ public final class TerrainBarrierPolicy {
                 int dstUsage,
                 RegionEmitter regionEmitter,
                 BarrierEmitter barrierEmitter) {
+            return enqueueSecondaryCopy(srcBufferHandle, dstBufferHandle, srcOffset, dstOffset, length,
+                    dstUsage, adaptEmitter(regionEmitter), barrierEmitter);
+        }
+
+        public boolean enqueueSecondaryCopy(
+                long srcBufferHandle,
+                long dstBufferHandle,
+                long srcOffset,
+                long dstOffset,
+                long length,
+                int dstUsage,
+                PrimitiveRegionEmitter regionEmitter,
+                BarrierEmitter barrierEmitter) {
             if (!isActive() || !this.hasPrimaryCopy) {
                 return false;
             }
@@ -190,27 +273,44 @@ public final class TerrainBarrierPolicy {
             if (overlapsSeenDestination(dstBufferHandle, dstOffset, length)) {
                 flushPendingRegions(regionEmitter);
                 barrierEmitter.emit(COPY_TO_COPY_BARRIER);
-                this.seenRanges.clear();
+                resetRanges();
             }
 
-            if (!this.pendingRegions.isEmpty()
+            if (this.pendingCount > 0
                     && (this.pendingSrcHandle != srcBufferHandle || this.pendingDstHandle != dstBufferHandle)) {
                 flushPendingRegions(regionEmitter);
             }
 
-            if (this.pendingRegions.isEmpty()) {
+            if (this.pendingCount == 0) {
                 this.pendingSrcHandle = srcBufferHandle;
                 this.pendingDstHandle = dstBufferHandle;
             }
-            this.pendingRegions.add(new CopyRegion(srcOffset, dstOffset, length));
-            this.seenRanges.add(new DstRange(dstBufferHandle, dstOffset, length));
+            appendPending(srcOffset, dstOffset, length);
+            remember(dstBufferHandle, dstOffset, length);
             this.combinedDstUsage |= dstUsage;
             this.copyCount++;
             return true;
         }
 
+        // A rejected secondary can still take the original encoder path. Flush in order
+        // and re-establish visibility before that unknown copy, including primary-only batches.
+        public void beforeDirectCopy(RegionEmitter regions, BarrierEmitter barriers) {
+            beforeDirectCopy(adaptEmitter(regions), barriers);
+        }
+
+        public void beforeDirectCopy(PrimitiveRegionEmitter regions, BarrierEmitter barriers) {
+            if (!hasPrimaryCopy) return;
+            flushPendingRegions(regions);
+            barriers.emit(FULL_BARRIER);
+            resetRanges();
+        }
+
         public void flushPendingRegions(RegionEmitter regionEmitter) {
-            int total = this.pendingRegions.size();
+            flushPendingRegions(adaptEmitter(regionEmitter));
+        }
+
+        public void flushPendingRegions(PrimitiveRegionEmitter regionEmitter) {
+            int total = this.pendingCount;
             if (total == 0) {
                 return;
             }
@@ -219,16 +319,20 @@ public final class TerrainBarrierPolicy {
             try {
                 for (int offset = 0; offset < total; offset += MAX_REGIONS_PER_CALL) {
                     int count = Math.min(MAX_REGIONS_PER_CALL, total - offset);
-                    regionEmitter.emit(src, dst, this.pendingRegions, offset, count);
+                    regionEmitter.emit(src, dst, this.pendingSrc, this.pendingDst, this.pendingSize, offset, count);
                 }
             } finally {
-                this.pendingRegions.clear();
+                this.pendingCount = 0;
                 this.pendingSrcHandle = 0L;
                 this.pendingDstHandle = 0L;
             }
         }
 
         public BarrierMasks end(RegionEmitter regionEmitter, BarrierEmitter barrierEmitter) {
+            return end(adaptEmitter(regionEmitter), barrierEmitter);
+        }
+
+        public BarrierMasks end(PrimitiveRegionEmitter regionEmitter, BarrierEmitter barrierEmitter) {
             if (this.depth <= 0) {
                 return null;
             }
@@ -243,8 +347,9 @@ public final class TerrainBarrierPolicy {
             try {
                 flushPendingRegions(regionEmitter);
             } finally {
-                this.pendingRegions.clear();
-                this.seenRanges.clear();
+                this.pendingCount = 0;
+                resetRanges();
+                shrinkIfOversized();
                 this.hasPrimaryCopy = false;
                 this.combinedDstUsage = 0;
                 this.copyCount = 0;
@@ -258,18 +363,97 @@ public final class TerrainBarrierPolicy {
             return emitted;
         }
 
+        private void shrinkIfOversized() {
+            if (this.pendingSrc.length > SHRINK_THRESHOLD) {
+                this.pendingSrc = new long[SHRINK_TARGET];
+                this.pendingDst = new long[SHRINK_TARGET];
+                this.pendingSize = new long[SHRINK_TARGET];
+            }
+            if (this.seenBuf.length > SHRINK_THRESHOLD) {
+                this.seenBuf = new long[SHRINK_TARGET];
+                this.seenOff = new long[SHRINK_TARGET];
+                this.seenLen = new long[SHRINK_TARGET];
+            }
+        }
+
+        int pendingCapacityForTest() {
+            return this.pendingSrc.length;
+        }
+
+        int seenCapacityForTest() {
+            return this.seenBuf.length;
+        }
+
+        private static PrimitiveRegionEmitter adaptEmitter(RegionEmitter emitter) {
+            return (src, dst, srcOff, dstOff, sizes, fromIndex, count) -> {
+                List<CopyRegion> list = new ArrayList<>(fromIndex + count);
+                for (int i = 0; i < fromIndex + count; i++) {
+                    list.add(i < fromIndex ? null : new CopyRegion(srcOff[i], dstOff[i], sizes[i]));
+                }
+                emitter.emit(src, dst, list, fromIndex, count);
+            };
+        }
+
+        private void appendPending(long srcOffset, long dstOffset, long length) {
+            int idx = this.pendingCount;
+            if (idx == this.pendingSrc.length) {
+                int nextCap = this.pendingSrc.length << 1;
+                this.pendingSrc = java.util.Arrays.copyOf(this.pendingSrc, nextCap);
+                this.pendingDst = java.util.Arrays.copyOf(this.pendingDst, nextCap);
+                this.pendingSize = java.util.Arrays.copyOf(this.pendingSize, nextCap);
+            }
+            this.pendingSrc[idx] = srcOffset;
+            this.pendingDst[idx] = dstOffset;
+            this.pendingSize[idx] = length;
+            this.pendingCount = idx + 1;
+        }
+
+        private void resetRanges() {
+            this.seenCount = 0;
+            tailLength = highWater = tailBuffer = tailOffset = 0;
+        }
+
+        private void remember(long handle, long offset, long bytes) {
+            if (bytes <= 0) return;
+            // Inclusive upper bound, saturated for malformed inputs.
+            highWater = Math.max(highWater, offset > Long.MAX_VALUE - (bytes - 1)
+                    ? Long.MAX_VALUE : offset + (bytes - 1));
+            if (tailLength > 0) {
+                if (tailBuffer == handle && offset >= tailOffset && offset - tailOffset == tailLength
+                        && bytes <= Long.MAX_VALUE - tailLength) {
+                    tailLength += bytes;
+                    return;
+                }
+                int idx = this.seenCount;
+                if (idx == this.seenBuf.length) {
+                    int nextCap = this.seenBuf.length << 1;
+                    this.seenBuf = java.util.Arrays.copyOf(this.seenBuf, nextCap);
+                    this.seenOff = java.util.Arrays.copyOf(this.seenOff, nextCap);
+                    this.seenLen = java.util.Arrays.copyOf(this.seenLen, nextCap);
+                }
+                this.seenBuf[idx] = tailBuffer;
+                this.seenOff[idx] = tailOffset;
+                this.seenLen[idx] = tailLength;
+                this.seenCount = idx + 1;
+            }
+            tailBuffer = handle;
+            tailOffset = offset;
+            tailLength = bytes;
+        }
+
         private boolean overlapsSeenDestination(long dstBufferHandle, long dstOffset, long length) {
-            for (int i = 0, n = this.seenRanges.size(); i < n; i++) {
-                DstRange range = this.seenRanges.get(i);
-                if (range.bufferHandle() == dstBufferHandle
-                        && rangesOverlap(range.offset(), range.length(), dstOffset, length)) {
+            // Monotonically increasing destinations can bypass the linear scan.
+            if (dstOffset > highWater) return false;
+            if (tailBuffer == dstBufferHandle && rangesOverlap(tailOffset, tailLength, dstOffset, length)) return true;
+            long[] bufs = this.seenBuf;
+            long[] offs = this.seenOff;
+            long[] lens = this.seenLen;
+            for (int i = 0, n = this.seenCount; i < n; i++) {
+                if (bufs[i] == dstBufferHandle && rangesOverlap(offs[i], lens[i], dstOffset, length)) {
                     return true;
                 }
             }
             return false;
-        }
-
-        private record DstRange(long bufferHandle, long offset, long length) {
         }
     }
 }

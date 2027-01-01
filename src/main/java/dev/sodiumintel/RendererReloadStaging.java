@@ -42,10 +42,11 @@ public final class RendererReloadStaging implements AutoCloseable {
 
         var range = (MappedStagingAccess) mapped;
         if (range.sodiumIntel$capacity() != SODIUM_STAGING_BYTES) return false;
+        if (!range.sodiumIntel$pendingCopies().isEmpty()) return false;
+        // In Sodium 0.9.4 flip polls completed fences (timeout zero), it is not ByteBuffer.flip.
+        // Reclaim first: rejecting a newly idle allocation would force 32 MB of extra churn.
         mapped.flip();
-        if (range.sodiumIntel$remaining() != range.sodiumIntel$capacity() || !range.sodiumIntel$pendingCopies().isEmpty()) {
-            return false;
-        }
+        if (range.sodiumIntel$remaining() != range.sodiumIntel$capacity()) return false;
         reload.retained = staging;
         return true;
     }
@@ -66,8 +67,9 @@ public final class RendererReloadStaging implements AutoCloseable {
             ACTIVE.set(previous);
         }
         if (retained != null) {
-            retained.delete();
+            var unclaimed = retained;
             retained = null;
+            unclaimed.delete();
         }
     }
 }
